@@ -33,9 +33,14 @@ public final class PdfExporter {
         Path temporary = Files.createTempFile(target.getParent(), ".newspaper-pdf-", ".tmp");
         try {
             try (PDDocument document = new PDDocument()) {
-                Renderer renderer = new Renderer(document, issue);
+                Renderer renderer = new Renderer(document, issue, true);
                 renderer.cover();
                 for (int i = 0; i < issue.pages().size(); i++) renderer.page(i);
+                if (!renderer.warnings.isEmpty()) {
+                    var warnings = renderer.warnings.stream().limit(8).toList();
+                    String rest = renderer.warnings.size() > warnings.size() ? "\nSee the page previews for more." : "";
+                    throw new IOException("Fix the layout before exporting:\n" + String.join("\n", warnings) + rest);
+                }
                 document.getDocumentInformation().setTitle(issue.cover().title());
                 document.save(temporary.toFile());
             }
@@ -45,11 +50,14 @@ public final class PdfExporter {
         }
     }
 
-    public BufferedImage previewPage(Issue issue, int index) throws IOException {
+    public record Preview(BufferedImage image, List<String> warnings) {}
+
+    public Preview previewPage(Issue issue, int index) throws IOException {
         try (PDDocument document = new PDDocument()) {
-            new Renderer(document, issue).page(index);
+            Renderer renderer = new Renderer(document, issue, false);
+            renderer.page(index);
             float width = document.getPage(0).getMediaBox().getWidth();
-            return new PDFRenderer(document).renderImage(0, 650 / width);
+            return new Preview(new PDFRenderer(document).renderImage(0, 650 / width), List.copyOf(renderer.warnings));
         }
     }
 
@@ -64,14 +72,15 @@ public final class PdfExporter {
         private final Map<GlyphKey, Glyph> glyphs = new HashMap<>();
         private final Map<java.util.UUID, Article> articles = new HashMap<>();
         private final Map<java.util.UUID, Advertisement> advertisements = new HashMap<>();
+        private final List<String> warnings = new ArrayList<>();
 
-        Renderer(PDDocument document, Issue issue) throws IOException {
+        Renderer(PDDocument document, Issue issue, boolean subsetFonts) throws IOException {
             this.document = document;
             this.issue = issue;
             width = points(issue.pageFormat().widthMm());
             height = points(issue.pageFormat().heightMm());
-            regular = font("NotoSans-Regular.ttf");
-            bold = font("NotoSans-Bold.ttf");
+            regular = font("NotoSans-Regular.ttf", subsetFonts);
+            bold = font("NotoSans-Bold.ttf", subsetFonts);
             issue.articles().forEach(article -> articles.put(article.id(), article));
             issue.advertisements().forEach(ad -> advertisements.put(ad.id(), ad));
         }
@@ -79,11 +88,13 @@ public final class PdfExporter {
         void cover() throws IOException {
             float inset = points(15);
             try (var stream = sheet()) {
-                float cursor = text(stream, issue.cover().title(), List.of(), new TextStyle(42, TextStyle.Weight.BOLD),
+                TextResult title = text(stream, issue.cover().title(), List.of(), new TextStyle(42, TextStyle.Weight.BOLD),
                         inset, inset, width - 2 * inset, height / 3, 1);
                 String details = "Issue " + issue.issueNumber() + " · " + issue.publicationDate();
-                cursor = text(stream, details, List.of(), new TextStyle(15, TextStyle.Weight.NORMAL),
-                        inset, cursor + 10, width - 2 * inset, height / 2, 1);
+                TextResult metadata = text(stream, details, List.of(), new TextStyle(15, TextStyle.Weight.NORMAL),
+                        inset, title.nextY() + 10, width - 2 * inset, height / 2, 1);
+                float cursor = metadata.nextY();
+                report("Cover", title, metadata);
                 if (issue.cover().image() != null) {
                     picture(stream, issue.cover().image(), inset, cursor + 16,
                             width - 2 * inset, height - inset - cursor - 16);
@@ -101,13 +112,23 @@ public final class PdfExporter {
             try (var stream = sheet()) {
                 float header = Math.max(2, top - 19);
                 float footer = Math.min(height - 14, bottom + 5);
-                text(stream, issue.pageHeader(page), List.of(), SMALL, left, header, usableWidth, header + 12, 1);
-                text(stream, "Page " + (index + 1), List.of(), SMALL, left, footer, usableWidth, footer + 12, 1);
-                for (Page.Placement item : page.placements()) renderBlock(stream, item, page.layout().columns());
+                String caption = "Page " + (index + 1);
+                report(caption + " header",
+                        text(stream, issue.pageHeader(page), List.of(), SMALL, left, header, usableWidth, header + 12, 1));
+                report(caption + " footer",
+                        text(stream, caption, List.of(), SMALL, left, footer, usableWidth, footer + 12, 1));
+                for (Page.Placement item : page.placements()) {
+                    float blockTop = points(item.box().y());
+                    float blockBottom = points(item.box().y() + item.box().height());
+                    if ((blockTop < header + 12 && blockBottom > header) || (blockTop < footer + 12 && blockBottom > footer)) {
+                        warnings.add(caption + " has a block overlapping the header or footer.");
+                    }
+                    renderBlock(stream, item, page.layout().columns(), caption);
+                }
             }
         }
 
-        private void renderBlock(PDPageContentStream stream, Page.Placement item, int columns) throws IOException {
+        private void renderBlock(PDPageContentStream stream, Page.Placement item, int columns, String page) throws IOException {
             Page.Box box = item.box();
             float left = points(box.x());
             float top = points(box.y());
@@ -119,51 +140,63 @@ public final class PdfExporter {
             if (item.image() != null) {
                 picture(stream, item.image(), left, top, w, h);
             } else if (articles.containsKey(item.elementId())) {
-                article(stream, articles.get(item.elementId()), columns, left, top, w, h);
+                article(stream, articles.get(item.elementId()), columns, left, top, w, h, page);
             } else {
-                advertisement(stream, advertisements.get(item.elementId()), left, top, w, h);
+                advertisement(stream, advertisements.get(item.elementId()), left, top, w, h, page);
             }
             stream.restoreGraphicsState();
         }
 
         private void article(PDPageContentStream stream, Article article, int columns,
-                             float left, float top, float w, float h) throws IOException {
+                             float left, float top, float w, float h, String page) throws IOException {
             float end = top + h;
             float imageHeight = article.images().isEmpty() ? 0 : h / 3;
             float textEnd = end - imageHeight;
-            float cursor = text(stream, article.title(), List.of(), new TextStyle(18, TextStyle.Weight.BOLD),
+            TextResult title = text(stream, article.title(), List.of(), new TextStyle(18, TextStyle.Weight.BOLD),
                     left, top, w, textEnd, 1);
-            if (!article.author().isBlank()) {
-                cursor = text(stream, article.author(), List.of(), SMALL, left, cursor, w, textEnd, 1);
-            }
-            text(stream, article.text(), article.styledRanges(), TextStyle.DEFAULT,
-                    left, cursor + PADDING, w, textEnd, columns);
+            TextResult author = text(stream, article.author(), List.of(), SMALL, left, title.nextY(), w, textEnd, 1);
+            TextResult body = text(stream, article.text(), article.styledRanges(), TextStyle.DEFAULT,
+                    left, author.nextY() + PADDING, w, textEnd, columns);
+            report(page + " — “" + article.title().lines().findFirst().orElse("") + "”", title, author, body);
             float imageWidth = w / Math.max(1, article.images().size());
             for (int i = 0; i < article.images().size(); i++) {
                 picture(stream, article.images().get(i), left + i * imageWidth, textEnd,
-                        imageWidth - PADDING, imageHeight);
+                        imageWidth - Math.min(PADDING, imageWidth / 4), imageHeight);
             }
         }
 
         private void advertisement(PDPageContentStream stream, Advertisement ad, float left, float top,
-                                   float w, float h) throws IOException {
+                                   float w, float h, String page) throws IOException {
             stream.setNonStrokingColor(new Color(245, 245, 245));
             stream.addRect(left, height - top - h, w, h);
             stream.fill();
             stream.setNonStrokingColor(Color.BLACK);
             float textHeight = ad.image() == null ? h : ad.text().isBlank() ? 0 : h / 2;
-            text(stream, ad.text(), List.of(), TextStyle.DEFAULT, left + PADDING, top + PADDING,
-                    w - 2 * PADDING, top + textHeight, 1);
+            report(page + " advertisement at " + Math.round(left / POINTS_PER_MM) + ", "
+                            + Math.round(top / POINTS_PER_MM) + " mm",
+                    text(stream, ad.text(), List.of(), TextStyle.DEFAULT, left + PADDING, top + PADDING,
+                            w - 2 * PADDING, top + textHeight, 1));
             if (ad.image() != null) picture(stream, ad.image(), left, top + textHeight, w, h - textHeight);
         }
 
-        private float text(PDPageContentStream stream, String value, List<StyledRange> styles, TextStyle defaultStyle,
-                           float x, float top, float availableWidth, float bottom, int columns) throws IOException {
+        private void report(String location, TextResult... results) {
+            if (java.util.Arrays.stream(results).anyMatch(result -> !result.fits())) {
+                warnings.add(location + " has text that does not fit.");
+            }
+            if (java.util.Arrays.stream(results).anyMatch(TextResult::unsupported)) {
+                warnings.add(location + " contains characters unavailable in the PDF fonts.");
+            }
+        }
+
+        private TextResult text(PDPageContentStream stream, String value, List<StyledRange> styles, TextStyle defaultStyle,
+                                float x, float top, float availableWidth, float bottom, int columns) throws IOException {
             float gutter = columns == 1 ? 0 : Math.min(10, availableWidth / (columns * 4));
             float columnWidth = (availableWidth - (columns - 1) * gutter) / columns;
-            if (columnWidth <= 0) return top;
+            if (columnWidth <= 0) return new TextResult(top, value.isBlank(), false);
             TextCursor text = new TextCursor(value, styles, defaultStyle, this);
             float y = top;
+            boolean tooWide = false;
+            boolean unsupported = false;
             for (int column = 0; column < columns && text.hasText(); column++) {
                 y = top;
                 float columnX = x + column * (columnWidth + gutter);
@@ -174,11 +207,13 @@ public final class PdfExporter {
                         text.offset = start;
                         break;
                     }
+                    tooWide |= line.glyphs().stream().anyMatch(glyph -> glyph.width() > columnWidth);
+                    unsupported |= line.glyphs().stream().anyMatch(Glyph::unsupported);
                     drawLine(stream, line, columnX, y);
                     y += line.height();
                 }
             }
-            return y;
+            return new TextResult(y, !tooWide && !text.hasText(), unsupported);
         }
 
         private void drawLine(PDPageContentStream stream, Line line, float x, float y) throws IOException {
@@ -207,13 +242,15 @@ public final class PdfExporter {
                 PDType0Font font = style.fontWeight() == TextStyle.Weight.BOLD ? bold : regular;
                 String value = new String(Character.toChars(codePoint));
                 float width;
+                boolean unsupported = false;
                 try {
                     width = font.getStringWidth(value);
-                } catch (IllegalArgumentException unsupported) {
+                } catch (IllegalArgumentException missingGlyph) {
                     value = "?";
                     width = font.getStringWidth(value);
+                    unsupported = true;
                 }
-                result = new Glyph(value, style, width * style.fontSize() / 1000);
+                result = new Glyph(value, style, width * style.fontSize() / 1000, unsupported);
                 glyphs.put(key, result);
             }
             return result;
@@ -225,9 +262,9 @@ public final class PdfExporter {
             return new PDPageContentStream(document, page);
         }
 
-        private PDType0Font font(String name) throws IOException {
+        private PDType0Font font(String name, boolean subset) throws IOException {
             try (InputStream input = PdfExporter.class.getResourceAsStream("/ru/nsu/newspaper/fonts/" + name)) {
-                return PDType0Font.load(document, Objects.requireNonNull(input, name));
+                return PDType0Font.load(document, Objects.requireNonNull(input, name), subset);
             }
         }
 
@@ -314,7 +351,8 @@ public final class PdfExporter {
     }
 
     private record GlyphKey(int codePoint, TextStyle style) {}
-    private record Glyph(String value, TextStyle style, float width) {}
+    private record Glyph(String value, TextStyle style, float width, boolean unsupported) {}
+    private record TextResult(float nextY, boolean fits, boolean unsupported) {}
     private record Line(List<Glyph> glyphs, float ascent, float height) {}
 
     private static float points(double millimeters) {

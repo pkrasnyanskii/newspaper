@@ -401,10 +401,12 @@ public final class MainApp extends Application {
 
     private void exportIssue() {
         if (export.isDisabled()) return;
-        Issue snapshot = issue;
+        UUID expectedIssue = issue.id();
+        UUID expectedEpoch = shown.epoch();
+        IssueClient active = client;
         FileChooser chooser = new FileChooser();
         chooser.setTitle("Export issue to PDF");
-        chooser.setInitialFileName("issue-" + snapshot.issueNumber() + ".pdf");
+        chooser.setInitialFileName("issue-" + issue.issueNumber() + ".pdf");
         chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("PDF file (*.pdf)", "*.pdf"));
         File selected = chooser.showSaveDialog(stage);
         if (selected == null) return;
@@ -416,6 +418,15 @@ public final class MainApp extends Application {
         Path target = file;
         Task<Void> task = new Task<>() {
             @Override protected Void call() throws IOException {
+                Issue snapshot;
+                synchronized (active) {
+                    active.refresh();
+                    snapshot = active.issue();
+                    if (snapshot == null || !active.snapshot().epoch().equals(expectedEpoch)
+                            || !snapshot.id().equals(expectedIssue) || snapshot.pages().isEmpty()) {
+                        throw new IOException("The open issue changed. Review it before exporting.");
+                    }
+                }
                 new PdfExporter().export(snapshot, target);
                 return null;
             }
