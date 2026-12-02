@@ -30,3 +30,46 @@ dependencies {
 }
 application { mainClass = 'ru.nsu.newspaper.Launcher' }
 tasks.named('test') { dependsOn subprojects.collect { it.tasks.named('test') } }
+
+interface PackageFileOperations {
+    @javax.inject.Inject
+    FileSystemOperations getFiles()
+}
+
+def packageFiles = objects.newInstance(PackageFileOperations).files
+def java21 = javaToolchains.launcherFor {
+    languageVersion = JavaLanguageVersion.of(21)
+}
+def windows = System.getProperty('os.name').startsWith('Windows')
+def distribution = tasks.named('installDist')
+def serverLauncher = layout.projectDirectory.file('gradle/newspaper-server.properties')
+def packageVersion = version.toString()
+def mainJar = tasks.named('jar').flatMap { it.archiveFileName }
+def mainClassName = application.mainClass
+
+['packageApp': 'app-image', 'packageInstaller': windows ? 'msi' : 'deb'].each { taskName, packageType ->
+    tasks.register(taskName, Exec) {
+        group = 'distribution'
+        description = "Build the Newspaper ${packageType} package with its Java runtime."
+        dependsOn distribution
+        inputs.dir(distribution.map { it.destinationDir })
+        inputs.file(serverLauncher)
+        inputs.property('packageVersion', packageVersion)
+        def destination = layout.buildDirectory.dir("packages/${packageType}")
+        outputs.dir(destination)
+
+        doFirst {
+            def out = destination.get().asFile
+            packageFiles.delete { delete(out) }
+            def jdk = java21.get().metadata.installationPath
+            def jpackage = jdk.file(windows ? 'bin/jpackage.exe' : 'bin/jpackage').asFile
+            commandLine jpackage, '--type', packageType, '--name', 'Newspaper',
+                    '--app-version', packageVersion, '--dest', out,
+                    '--input', new File(distribution.get().destinationDir, 'lib'),
+                    '--main-jar', mainJar.get(),
+                    '--main-class', mainClassName.get(),
+                    '--add-launcher', "NewspaperServer=${serverLauncher.asFile}",
+                    '--add-modules', 'java.se,jdk.crypto.ec,jdk.unsupported'
+        }
+    }
+}
