@@ -1,6 +1,7 @@
 package ru.nsu.newspaper.ui;
 
 import javafx.scene.control.Button;
+import javafx.beans.binding.BooleanBinding;
 import javafx.scene.control.Label;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
@@ -14,6 +15,7 @@ import java.nio.file.Files;
 public final class ImageField extends VBox {
     private final HBox preview = new HBox();
     private final Label error = new Label();
+    private final BooleanBinding invalid = error.textProperty().isNotEmpty();
     private final Button remove = new Button("Remove image");
     private final Runnable changed;
     private ImageAsset image;
@@ -43,14 +45,22 @@ public final class ImageField extends VBox {
         });
         error.setWrapText(true);
         error.getStyleClass().add("validation-error");
-        error.managedProperty().bind(error.textProperty().isNotEmpty());
-        getChildren().addAll(new HBox(8, choose, remove), error, preview);
+        error.managedProperty().bind(invalid);
+        Button keep = new Button("Keep current image");
+        keep.visibleProperty().bind(invalid);
+        keep.managedProperty().bind(keep.visibleProperty());
+        keep.setOnAction(event -> clearError());
+        getChildren().addAll(new HBox(8, choose, remove), error, keep, preview);
         setImage(null);
     }
 
     public ImageAsset image() {
         return image;
     }
+
+    public BooleanBinding invalidProperty() { return invalid; }
+
+    public void clearError() { error.setText(""); }
 
     public void setImage(ImageAsset image) {
         this.image = image;

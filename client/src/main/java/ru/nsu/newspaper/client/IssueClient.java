@@ -35,16 +35,17 @@ public final class IssueClient implements AutoCloseable {
         sessionId = result.id();
         accept(result.snapshot());
     }
-    public void poll() throws IOException {
+    public synchronized void poll() throws IOException {
         if (sessionId == null || snapshot == null) { connect(); return; }
         try {
             Changes result = json("GET", "changes?since=" + snapshot.revision() + "&epoch=" + snapshot.epoch(), null, Changes.class);
             if (!snapshot.epoch().equals(result.epoch())) { connect(); return; }
             if (result.snapshot() != null) accept(result.snapshot());
-            else synchronized (this) {
+            else {
                 if (snapshot.revision() == result.revision() && snapshot.epoch().equals(result.epoch())) {
                     snapshot = new Snapshot(snapshot.epoch(), snapshot.revision(), snapshot.issue(), snapshot.versions(),
-                            result.locks(), snapshot.currentFile(), snapshot.unsaved(), result.recoveryError());
+                            result.locks(), snapshot.currentFile(), snapshot.unsaved(), result.recoveryError(),
+                            snapshot.recovery());
                 }
             }
         } catch (ServerException e) {
@@ -76,7 +77,18 @@ public final class IssueClient implements AutoCloseable {
         return new Change(UUID.randomUUID(), snapshot.epoch(), issue == null ? null : issue.id(), objectId,
                 version, kind, JSON.valueToTree(data));
     }
-    public void send(Change change) throws IOException { accept(json("POST", "changes", change, Snapshot.class)); }
+    public Change layoutChange(Kind kind, UUID objectId, Object data) {
+        return change(kind, objectId, snapshot.layoutVersion(objectId), data);
+    }
+    public synchronized void send(Change change) throws IOException {
+        accept(json("POST", "changes", change, Snapshot.class));
+    }
+    public synchronized void resolveRecovery(boolean restore) throws IOException {
+        resolveRecovery(new RecoveryDecision(snapshot.epoch(), snapshot.revision(), restore));
+    }
+    public synchronized void resolveRecovery(RecoveryDecision decision) throws IOException {
+        accept(json("POST", "recovery", decision, Snapshot.class));
+    }
     public void create(Details details) throws IOException { send(change(Kind.CREATE_ISSUE, null, snapshot.revision(), details)); }
     public void details(Details details, long version) throws IOException { send(change(Kind.UPDATE_DETAILS, issue.id(), version, details)); }
     public void add(Article article) throws IOException {
@@ -95,18 +107,18 @@ public final class IssueClient implements AutoCloseable {
             request("PUT", "images/" + hash, image.bytes(), false);
         }
     }
-    public void lock(UUID id) throws IOException { accept(json("POST", "locks/" + id, new LockRequest(snapshot.epoch()), Snapshot.class)); }
-    public void unlock(UUID id) throws IOException { accept(json("DELETE", "locks/" + id, null, Snapshot.class)); }
+    public synchronized void lock(UUID id) throws IOException { accept(json("POST", "locks/" + id, new LockRequest(snapshot.epoch()), Snapshot.class)); }
+    public synchronized void unlock(UUID id) throws IOException { accept(json("DELETE", "locks/" + id, null, Snapshot.class)); }
     public List<String> files() throws IOException { return List.of(json("GET", "files", null, String[].class)); }
     public void save(String name, boolean overwrite) throws IOException {
         save(new FileRequest(snapshot.epoch(), snapshot.revision(), name, overwrite));
     }
-    public void save(FileRequest request) throws IOException { accept(json("POST", "files/save", request, Snapshot.class)); }
+    public synchronized void save(FileRequest request) throws IOException { accept(json("POST", "files/save", request, Snapshot.class)); }
     public void open(String name) throws IOException {
         open(new FileRequest(snapshot.epoch(), snapshot.revision(), name, false));
     }
-    public void open(FileRequest request) throws IOException { accept(json("POST", "files/open", request, Snapshot.class)); }
-    public void refresh() throws IOException { accept(json("GET", "issue", null, Snapshot.class)); }
+    public synchronized void open(FileRequest request) throws IOException { accept(json("POST", "files/open", request, Snapshot.class)); }
+    public synchronized void refresh() throws IOException { accept(json("GET", "issue", null, Snapshot.class)); }
 
     private <T> T json(String method, String path, Object body, Class<T> type) throws IOException {
         return JSON.readValue(request(method, path, body == null ? null : JSON.writeValueAsBytes(body), true), type);
@@ -120,16 +132,21 @@ public final class IssueClient implements AutoCloseable {
             var response = http.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode() >= 400) {
                 String message = "Server returned " + response.statusCode();
-                try { message = JSON.readValue(response.body(), Protocol.Error.class).message(); }
+                FailureCode code = null;
+                try {
+                    var error = JSON.readValue(response.body(), Protocol.Error.class);
+                    message = error.message();
+                    code = error.code();
+                }
                 catch (IOException ignored) { }
-                throw new ServerException(response.statusCode(), message);
+                throw new ServerException(response.statusCode(), message, code);
             }
             return response.body();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt(); throw new IOException("Request interrupted", e);
         }
     }
-    public void disconnect() throws IOException {
+    public synchronized void disconnect() throws IOException {
         if (sessionId != null) { request("DELETE", "sessions/current", null, true); sessionId = null; }
     }
     @Override public void close() { http.shutdownNow(); }

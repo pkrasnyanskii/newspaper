@@ -62,14 +62,14 @@ public final class Protocol {
     public record PageSnapshot(UUID id, Page.Layout layout, UUID templateId, List<BlockSnapshot> blocks) {}
 
     public record IssueData(UUID id, Details details, List<ArticleData> articles, List<AdSnapshot> advertisements,
-                            List<PageSnapshot> pages, List<PageTemplate> templates) {
+                            List<PageSnapshot> pages, List<PageTemplate> templates, List<Issue.TocEntry> contents) {
         public static IssueData from(Issue issue) {
             if (issue == null) return null;
             return new IssueData(issue.id(), Details.from(issue), issue.articles().stream().map(ArticleData::from).toList(),
                     issue.advertisements().stream().map(ad -> new AdSnapshot(ad.id(), ad.text(), optionalHash(ad.image()))).toList(),
                     issue.pages().stream().map(page -> new PageSnapshot(page.id(), page.layout(), page.templateId(),
                             page.placements().stream().map(block -> new BlockSnapshot(block.elementId(), block.box(),
-                                    optionalHash(block.image()))).toList())).toList(), issue.templates());
+                                    optionalHash(block.image()))).toList())).toList(), issue.templates(), issue.contents());
         }
         public Issue toIssue(Function<String, ImageAsset> resolve) {
             Function<String, ImageAsset> optional = hash -> hash == null ? null : Objects.requireNonNull(resolve.apply(hash));
@@ -90,9 +90,13 @@ public final class Protocol {
         }
     }
     public record EditLock(UUID articleId, UUID sessionId, Role role, long expiresAt) {}
+    public record RecoveryOffer(String currentFile) {}
+    public record RecoveryDecision(UUID epoch, long revision, boolean restore) {}
     public record Snapshot(UUID epoch, long revision, IssueData issue, Map<String, Long> versions,
-                           List<EditLock> locks, String currentFile, boolean unsaved, String recoveryError) {
+                           List<EditLock> locks, String currentFile, boolean unsaved, String recoveryError,
+                           RecoveryOffer recovery) {
         public long version(UUID id) { return versions.getOrDefault(id.toString(), 0L); }
+        public long layoutVersion(UUID id) { return versions.getOrDefault(layoutKey(id), 0L); }
     }
     public record Change(UUID requestId, UUID epoch, UUID issueId, UUID objectId, long version, Kind kind, JsonNode data) {}
     public record AppliedChange(long revision, Kind kind, UUID objectId) {}
@@ -100,8 +104,10 @@ public final class Protocol {
                           List<EditLock> locks, String recoveryError) {}
     public record FileRequest(UUID epoch, long revision, String name, boolean overwrite) {}
     public record LockRequest(UUID epoch) {}
-    public record Error(String message) {}
+    public enum FailureCode { FILE_EXISTS, RECOVERY_PENDING, ARTICLE_LOCKED, STALE_VERSION }
+    public record Error(String message, FailureCode code) {}
 
     public static String hash(ImageAsset image) { return image.archivePath().substring(7, 71); }
     public static String optionalHash(ImageAsset image) { return image == null ? null : hash(image); }
+    public static String layoutKey(UUID id) { return "layout:" + id; }
 }

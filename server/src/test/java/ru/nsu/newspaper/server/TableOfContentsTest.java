@@ -3,14 +3,18 @@ package ru.nsu.newspaper.server;
 import org.junit.jupiter.api.Test;
 import ru.nsu.newspaper.model.Article;
 import ru.nsu.newspaper.model.Issue;
+import ru.nsu.newspaper.model.Page;
 import ru.nsu.newspaper.model.PageFormat;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** UC-3 "Manage table of contents" (FR-3, FR-4, NFR-6). */
@@ -65,5 +69,28 @@ class TableOfContentsTest {
 
         assertEquals(2000, toc.size());
         assertTrue(elapsed.toMillis() < 1000, "NFR-6: TOC recalculation must complete within 1 second, took " + elapsed);
+    }
+    @Test
+    void recomputesPageNumbersWithinOneSecondAfterMovingAnArticleInAFullIssue() {
+        Issue draft = Issue.create(4, LocalDate.of(2026, 11, 14), PageFormat.A4, "Large issue");
+        var articles = new ArrayList<Article>();
+        var pages = new ArrayList<Page>();
+        for (int page = 0; page < 40; page++) {
+            var placements = new ArrayList<Page.Placement>();
+            for (int position = 0; position < 4; position++) {
+                Article article = Article.create("Article " + articles.size(), "Author", "Body", List.of());
+                articles.add(article);
+                var box = new Page.Box(20 + (position % 2) * 80, 25 + (position / 2) * 100, 75, 75);
+                placements.add(new Page.Placement(article.id(), box, null));
+            }
+            pages.add(new Page(UUID.randomUUID(), Page.DEFAULT_LAYOUT, null, placements));
+        }
+        Issue issue = new Issue(draft.id(), draft.issueNumber(), draft.publicationDate(), draft.pageFormat(),
+                draft.cover(), articles, List.of(), pages, List.of());
+        var target = new Page.Box(20, 220, 75, 45);
+        List<TocEntry> toc = assertTimeout(Duration.ofSeconds(1), () ->
+                TableOfContents.of(issue.place(pages.getLast().id(), articles.getFirst().id(), target)));
+        assertEquals(160, toc.size());
+        assertEquals(40, toc.getFirst().pageNumber().orElseThrow());
     }
 }

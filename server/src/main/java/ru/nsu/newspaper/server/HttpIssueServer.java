@@ -17,7 +17,7 @@ public final class HttpIssueServer implements AutoCloseable {
         server = new IssueServer(folder);
         http = Javalin.create(config -> {
             config.http.maxRequestSize = MAX_JSON_BYTES + 1024L;
-            config.routes.exception(ApiException.class, (e, ctx) -> failure(ctx, e.status, e.getMessage()));
+            config.routes.exception(ApiException.class, (e, ctx) -> failure(ctx, e.status, e.getMessage(), e.code));
             config.routes.exception(IllegalArgumentException.class, (e, ctx) -> failure(ctx, 422, e.getMessage()));
             config.routes.exception(java.time.DateTimeException.class, (e, ctx) -> failure(ctx, 422, "Invalid publication date"));
             config.routes.exception(NullPointerException.class, (e, ctx) -> failure(ctx, 422, "Missing required data"));
@@ -38,6 +38,7 @@ public final class HttpIssueServer implements AutoCloseable {
             config.routes.get("/images/{hash}", ctx -> ctx.contentType("application/octet-stream")
                     .result(server.image(session(ctx), ctx.pathParam("hash"))));
             config.routes.get("/files", ctx -> reply(ctx, server.files(session(ctx))));
+            config.routes.post("/recovery", ctx -> reply(ctx, server.resolveRecovery(session(ctx), body(ctx, RecoveryDecision.class))));
             config.routes.post("/files/save", ctx -> reply(ctx, server.save(session(ctx), body(ctx, FileRequest.class))));
             config.routes.post("/files/open", ctx -> reply(ctx, server.open(session(ctx), body(ctx, FileRequest.class))));
         });
@@ -56,7 +57,10 @@ public final class HttpIssueServer implements AutoCloseable {
         ctx.contentType("application/json").result(JSON.writeValueAsBytes(value));
     }
     private static void failure(Context ctx, int status, String message) {
-        try { ctx.status(status); reply(ctx, new Protocol.Error(message == null ? "Request failed" : message)); }
+        failure(ctx, status, message, null);
+    }
+    private static void failure(Context ctx, int status, String message, FailureCode code) {
+        try { ctx.status(status); reply(ctx, new Protocol.Error(message == null ? "Request failed" : message, code)); }
         catch (IOException e) { ctx.status(500); }
     }
     @Override public void close() throws IOException { http.stop(); server.close(); }
