@@ -1,6 +1,7 @@
 package ru.nsu.newspaper.export;
 
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.rendering.PDFRenderer;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -56,6 +57,38 @@ class PdfExporterTest {
         Files.writeString(file, "Previous file");
         assertThrows(IllegalArgumentException.class, () -> exporter.export(issue, file));
         assertEquals("Previous file", Files.readString(file));
+    }
+
+    @Test
+    void reportsOverflowInPreviewAndKeepsThePreviousPdfOnExport() throws IOException {
+        Article article = Article.create("Report", "", "More text than this block can hold. ".repeat(20), List.of());
+        Issue withPage = issue.addPage().addArticle(article);
+        Issue narrow = withPage.place(withPage.pages().getFirst().id(), article.id(), new Page.Box(20, 30, 45, 20));
+        Path file = Files.writeString(directory.resolve("existing.pdf"), "Previous file");
+        assertTrue(exporter.previewPage(narrow, 0).warnings().stream().anyMatch(warning -> warning.contains("Report")));
+        IOException error = assertThrows(IOException.class, () -> exporter.export(narrow, file));
+        assertTrue(error.getMessage().contains("Report"));
+        assertEquals("Previous file", Files.readString(file));
+    }
+
+    @Test
+    void previewRendersTheSameEmbeddedFontsAsTheExportedPage() throws IOException {
+        Article article = Article.create("Новости", "", "Заголовок и текст", List.of())
+                .style(0, 9, new TextStyle(16, TextStyle.Weight.BOLD));
+        Issue withPage = issue.addPage().addArticle(article);
+        Issue laidOut = withPage.place(withPage.pages().getFirst().id(), article.id(), new Page.Box(20, 30, 110, 50));
+        Path file = directory.resolve("fonts.pdf");
+        exporter.export(laidOut, file);
+        var preview = exporter.previewPage(laidOut, 0).image();
+        try (var document = Loader.loadPDF(file.toFile())) {
+            var actualPage = new PDFRenderer(document).renderImage(1, 650 / document.getPage(1).getMediaBox().getWidth());
+            assertEquals(actualPage.getWidth(), preview.getWidth());
+            assertEquals(actualPage.getHeight(), preview.getHeight());
+            int width = preview.getWidth();
+            int height = preview.getHeight();
+            assertArrayEquals(actualPage.getRGB(0, 0, width, height, null, 0, width),
+                    preview.getRGB(0, 0, width, height, null, 0, width));
+        }
     }
 
     @Test

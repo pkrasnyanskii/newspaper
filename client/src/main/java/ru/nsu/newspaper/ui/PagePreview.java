@@ -12,6 +12,7 @@ import javax.imageio.ImageIO;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.util.concurrent.Executors;
+import java.util.List;
 
 final class PagePreview extends VBox {
     private final ImageView image = new ImageView();
@@ -22,13 +23,15 @@ final class PagePreview extends VBox {
         thread.setDaemon(true);
         return thread;
     });
-    private Task<byte[]> pending;
+    private record Preview(byte[] image, List<String> warnings) {}
+    private Task<Preview> pending;
 
     PagePreview() {
         super(8);
         image.setPreserveRatio(true);
         image.fitWidthProperty().bind(widthProperty().subtract(6).map(width -> Math.clamp(width.doubleValue(), 0, 650)));
         status.managedProperty().bind(status.textProperty().isNotEmpty());
+        status.setWrapText(true);
         getChildren().addAll(status, image);
     }
 
@@ -40,16 +43,17 @@ final class PagePreview extends VBox {
             return;
         }
         status.setText("Rendering page preview…");
-        Task<byte[]> task = new Task<>() {
-            @Override protected byte[] call() throws Exception {
+        Task<Preview> task = new Task<>() {
+            @Override protected Preview call() throws Exception {
                 var output = new ByteArrayOutputStream();
-                ImageIO.write(exporter.previewPage(issue, pageIndex), "png", output);
-                return output.toByteArray();
+                var result = exporter.previewPage(issue, pageIndex);
+                ImageIO.write(result.image(), "png", output);
+                return new Preview(output.toByteArray(), result.warnings());
             }
         };
         task.setOnSucceeded(event -> {
-            image.setImage(new Image(new ByteArrayInputStream(task.getValue())));
-            status.setText("");
+            image.setImage(new Image(new ByteArrayInputStream(task.getValue().image())));
+            status.setText(String.join("\n", task.getValue().warnings()));
         });
         task.setOnFailed(event -> status.setText("Page preview unavailable: " + task.getException().getMessage()));
         pending = task;

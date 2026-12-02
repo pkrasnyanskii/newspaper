@@ -40,8 +40,12 @@ public final class IssueServer implements AutoCloseable {
     private long revision;
     private boolean unsaved;
     private boolean recoveryPending;
+    private RecoveryOffer recoveryOffer;
+    private RecoveryStorage.Restored recoveryCandidate;
     private String recoveryError;
     private String currentFile;
+    private Issue snapshotSource;
+    private IssueData snapshotData;
 
     public IssueServer(Path dataDirectory) throws IOException { this(dataDirectory, Clock.systemUTC()); }
 
@@ -61,18 +65,16 @@ public final class IssueServer implements AutoCloseable {
             throw new IOException("Cannot lock the server data directory", e);
         }
         ownerLock = lock;
-        try {
-            if (Files.exists(recoveryFile)) {
-                var restored = recovery.restore(recoveryFile);
-                issue = restored.issue();
-                currentFile = restored.currentFile();
-                if (currentFile != null) file(currentFile);
-                unsaved = true;
-                indexIssue();
+        if (Files.exists(recoveryFile)) {
+            try {
+                var candidate = recovery.restore(recoveryFile);
+                if (candidate.currentFile() != null) file(candidate.currentFile());
+                recoveryCandidate = candidate;
+                recoveryOffer = new RecoveryOffer(candidate.currentFile());
+            } catch (IOException | RuntimeException e) {
+                recoveryOffer = new RecoveryOffer(null);
+                recoveryError = "Cannot read recovery.issue: " + e.getMessage();
             }
-        } catch (Exception e) {
-            ownerLock.release(); ownerChannel.close();
-            throw new IOException("Cannot restore recovery.issue; the original file has been preserved", e);
         }
         autosave.scheduleWithFixedDelay(this::flushRecovery, 1, 1, TimeUnit.SECONDS);
     }
@@ -103,8 +105,12 @@ public final class IssueServer implements AutoCloseable {
     }
 
     private Snapshot snapshot() {
-        return new Snapshot(epoch, revision, IssueData.from(issue), Map.copyOf(versions), List.copyOf(locks.values()),
-                currentFile, unsaved, recoveryError);
+        if (snapshotSource != issue) {
+            snapshotData = IssueData.from(issue);
+            snapshotSource = issue;
+        }
+        return new Snapshot(epoch, revision, snapshotData, Map.copyOf(versions), List.copyOf(locks.values()),
+                currentFile, unsaved, recoveryError, recoveryOffer);
     }
 
     public synchronized Snapshot getIssue(UUID sessionId) { session(sessionId); return snapshot(); }
@@ -123,6 +129,7 @@ public final class IssueServer implements AutoCloseable {
         Objects.requireNonNull(change.kind(), "Missing change kind");
         checkEpoch(change.epoch());
         if (!connection.role().canPerform(change.kind())) throw new ApiException(403, "This action is not available to " + connection.role());
+        requireRecoveryDecision();
         Receipt receipt = receipts.get(change.requestId());
         if (receipt != null) {
             if (!receipt.equals(new Receipt(sessionId, change))) throw new ApiException(409, "Request id was already used");
@@ -133,7 +140,7 @@ public final class IssueServer implements AutoCloseable {
         UUID objectId = change.objectId();
         switch (change.kind()) {
             case CREATE_ISSUE -> {
-                checkRevision(change);
+                if (change.version() != revision) conflict();
                 Details details = JSON.treeToValue(change.data(), Details.class);
                 updated = details.create().withCoverImage(resolveImage(details.coverImage()));
                 objectId = updated.id();
@@ -169,11 +176,13 @@ public final class IssueServer implements AutoCloseable {
             }
             default -> {
                 requireIssue();
-                checkRevision(change);
+                UUID target = Objects.requireNonNull(objectId);
+                if (versions.getOrDefault(layoutKey(target), 0L) != change.version()) conflict();
                 updated = editLayout(change);
             }
         }
         storage.validate(updated);
+        Issue previous = issue;
         issue = updated;
         revision++;
         switch (change.kind()) {
@@ -183,8 +192,12 @@ public final class IssueServer implements AutoCloseable {
                 indexIssue();
             }
             case UPDATE_DETAILS, ADD_ARTICLE, UPDATE_ARTICLE, DELETE_ARTICLE, STYLE_ARTICLE ->
-                    versions.merge(objectId.toString(), 1L, Long::sum);
+                    versions.put(objectId.toString(), revision);
             default -> { }
+        }
+        switch (change.kind()) {
+            case CREATE_ISSUE, UPDATE_DETAILS, UPDATE_ARTICLE, STYLE_ARTICLE -> { }
+            default -> updateLayoutVersions(previous);
         }
         if (change.kind() == Kind.DELETE_ARTICLE) locks.remove(objectId);
         unsaved = true;
@@ -228,7 +241,11 @@ public final class IssueServer implements AutoCloseable {
                 yield value.image() == null ? issue.place(value.pageId(), id, value.box())
                         : issue.putImage(value.pageId(), id, value.box(), resolveImage(value.image()));
             }
-            case UNPLACE_BLOCK -> issue.unplace(id);
+            case UNPLACE_BLOCK -> {
+                if (issue.pages().stream().flatMap(page -> page.placements().stream())
+                        .noneMatch(item -> item.elementId().equals(id))) throw new ApiException(422, "This block is not placed");
+                yield issue.unplace(id);
+            }
             case PUT_ADVERTISEMENT -> {
                 AdvertisementData data = JSON.treeToValue(change.data(), AdvertisementData.class);
                 var ad = new Advertisement(id, data.text(), resolveImage(data.image()));
@@ -240,14 +257,37 @@ public final class IssueServer implements AutoCloseable {
     }
 
     private void checkEpoch(UUID value) { if (!epoch.equals(value)) throw new ApiException(409, "The server restarted. Reload before editing."); }
-    private void checkRevision(Change change) {
-        if (change.version() != revision) conflict();
-    }
     private void checkVersion(UUID id, long value) {
         if (id == null || !Objects.equals(versions.get(id.toString()), value)) conflict();
     }
-    private void conflict() { throw new ApiException(409, "This object changed while you were editing. Reopen it to use the latest version."); }
+    private void conflict() {
+        throw new ApiException(409, "This object changed while you were editing. Reopen it to use the latest version.",
+                FailureCode.STALE_VERSION);
+    }
     private void requireIssue() { if (issue == null) throw new ApiException(409, "No issue is open"); }
+    private void requireRecoveryDecision() {
+        if (recoveryOffer != null) throw new ApiException(409, "Resolve the pending recovery first.", FailureCode.RECOVERY_PENDING);
+    }
+
+    public synchronized Snapshot resolveRecovery(UUID sessionId, RecoveryDecision decision) throws IOException {
+        editor(sessionId);
+        checkEpoch(decision.epoch());
+        if (decision.revision() != revision || recoveryOffer == null) conflict();
+        if (decision.restore()) {
+            if (recoveryCandidate == null) throw new ApiException(422, recoveryError);
+            issue = recoveryCandidate.issue();
+            currentFile = recoveryCandidate.currentFile();
+            unsaved = true;
+        } else {
+            Files.deleteIfExists(recoveryFile);
+        }
+        recoveryOffer = null;
+        recoveryCandidate = null;
+        recoveryError = null;
+        revision++;
+        indexIssue();
+        return snapshot();
+    }
     private void requireLock(UUID sessionId, UUID articleId) {
         EditLock lock = locks.get(articleId);
         if (lock == null || !lock.sessionId().equals(sessionId)) throw new ApiException(409, "An edit lock is required. Reopen the article.");
@@ -258,7 +298,9 @@ public final class IssueServer implements AutoCloseable {
         if (!connection.role().canLockArticle()) throw new ApiException(403, "This role cannot edit articles");
         if (issue.articles().stream().noneMatch(a -> a.id().equals(articleId))) throw new ApiException(404, "Article no longer exists");
         EditLock existing = locks.get(articleId);
-        if (existing != null && !existing.sessionId().equals(sessionId)) throw new ApiException(409, "Being edited by " + existing.role());
+        if (existing != null && !existing.sessionId().equals(sessionId)) {
+            throw new ApiException(409, "Being edited by " + existing.role(), FailureCode.ARTICLE_LOCKED);
+        }
         locks.put(articleId, new EditLock(articleId, sessionId, connection.role(), clock.millis() + LOCK_TTL));
         return snapshot();
     }
@@ -321,9 +363,11 @@ public final class IssueServer implements AutoCloseable {
         if (request.revision() != revision) throw new ApiException(409, "The issue changed. Review the latest state and try again.");
     }
     public synchronized Snapshot save(UUID sessionId, FileRequest request) throws IOException {
-        editor(sessionId); checkFileRequest(request); requireIssue();
+        editor(sessionId); checkFileRequest(request); requireRecoveryDecision(); requireIssue();
         Path target = file(request.name());
-        if (Files.exists(target) && !request.overwrite()) throw new ApiException(409, "This file exists. Confirm replacement to save it.");
+        if (Files.exists(target) && !request.overwrite()) {
+            throw new ApiException(409, "This file exists. Confirm replacement to save it.", FailureCode.FILE_EXISTS);
+        }
         storage.save(issue, target);
         currentFile = request.name(); unsaved = false;
         revision++;
@@ -332,11 +376,12 @@ public final class IssueServer implements AutoCloseable {
         return snapshot();
     }
     public synchronized Snapshot open(UUID sessionId, FileRequest request) throws IOException {
-        editor(sessionId); checkFileRequest(request);
+        editor(sessionId); checkFileRequest(request); requireRecoveryDecision();
         Issue loaded = storage.open(file(request.name()));
         issue = loaded; currentFile = request.name(); unsaved = false; locks.clear();
         revision++; indexIssue();
         recoveryPending = true;
+        flushRecovery();
         return snapshot();
     }
     private void indexIssue() {
@@ -344,12 +389,44 @@ public final class IssueServer implements AutoCloseable {
         if (issue == null) return;
         versions.put(issue.id().toString(), revision);
         for (Article article : issue.articles()) versions.put(article.id().toString(), revision);
+        layoutObjects(issue).keySet().forEach(id -> versions.put(layoutKey(id), revision));
         issue.imageAssets().forEach(image -> images.put(hash(image), image));
     }
+
+    private void updateLayoutVersions(Issue previous) {
+        Map<UUID, Object> before = layoutObjects(previous);
+        Map<UUID, Object> after = layoutObjects(issue);
+        var ids = new HashSet<>(before.keySet());
+        ids.addAll(after.keySet());
+        for (UUID id : ids) {
+            if (!Objects.equals(before.get(id), after.get(id))) versions.put(layoutKey(id), revision);
+        }
+    }
+
+    private record LayoutBlock(UUID pageId, Page.Placement placement, Advertisement advertisement) {}
+
+    private static Map<UUID, Object> layoutObjects(Issue issue) {
+        Map<UUID, Object> values = new HashMap<>();
+        Map<UUID, Advertisement> ads = new HashMap<>();
+        for (Article article : issue.articles()) values.put(article.id(), article.id());
+        for (Advertisement ad : issue.advertisements()) {
+            ads.put(ad.id(), ad);
+            values.put(ad.id(), ad);
+        }
+        for (Page page : issue.pages()) {
+            values.put(page.id(), page);
+            for (Page.Placement item : page.placements()) {
+                values.put(item.elementId(), new LayoutBlock(page.id(), item, ads.get(item.elementId())));
+            }
+        }
+        return values;
+    }
+
     synchronized void flushRecovery() {
         if (!recoveryPending || issue == null) return;
         try {
-            recovery.save(issue, recoveryFile, currentFile);
+            if (unsaved) recovery.save(issue, recoveryFile, currentFile);
+            else Files.deleteIfExists(recoveryFile);
             recoveryPending = false; recoveryError = null;
         } catch (IOException e) {
             recoveryError = "Recovery save failed: " + e.getMessage();
@@ -358,7 +435,12 @@ public final class IssueServer implements AutoCloseable {
     }
     @Override public synchronized void close() throws IOException {
         autosave.shutdownNow();
-        flushRecovery();
-        ownerLock.release(); ownerChannel.close();
+        recoveryPending = false;
+        try {
+            if (recoveryOffer == null) Files.deleteIfExists(recoveryFile);
+        } finally {
+            try { ownerLock.release(); }
+            finally { ownerChannel.close(); }
+        }
     }
 }

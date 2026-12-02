@@ -1,6 +1,7 @@
 package ru.nsu.newspaper.ui;
 
 import javafx.event.ActionEvent;
+import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.geometry.Insets;
 import javafx.scene.control.*;
 import javafx.scene.layout.VBox;
@@ -37,7 +38,7 @@ public final class ArticleStyles {
         flow.getChildren().add(text);
     }
 
-    public static Dialog<StyledRange> editor(Window owner, Article article) {
+    public static Dialog<StyledRange> editor(Window owner, Article article, ReadOnlyBooleanProperty writable) {
         Dialog<StyledRange> dialog = new Dialog<>();
         dialog.initOwner(owner);
         dialog.setTitle("Style article text");
@@ -50,16 +51,34 @@ public final class ArticleStyles {
         ComboBox<TextStyle.Weight> weight = new ComboBox<>();
         weight.getItems().setAll(TextStyle.Weight.values());
         weight.setValue(TextStyle.Weight.NORMAL);
+        ComboBox<Preset> preset = new ComboBox<>();
+        preset.getItems().setAll(new Preset("Body", TextStyle.DEFAULT),
+                new Preset("Lead", new TextStyle(14, TextStyle.Weight.BOLD)),
+                new Preset("Heading", new TextStyle(18, TextStyle.Weight.BOLD)));
+        preset.setPromptText("Choose a preset");
+        preset.setOnAction(event -> {
+            Preset choice = preset.getValue();
+            if (choice == null) return;
+            size.setText(Integer.toString(choice.style().fontSize()));
+            weight.setValue(choice.style().fontWeight());
+            preset.getSelectionModel().clearSelection();
+        });
         Label error = new Label();
         error.getStyleClass().add("validation-error");
+        Label paused = new Label("Editing is paused. Check the connection and article lock.");
+        paused.setWrapText(true);
+        paused.visibleProperty().bind(writable.not());
+        paused.managedProperty().bind(paused.visibleProperty());
         ButtonType apply = new ButtonType("Apply style", ButtonBar.ButtonData.OK_DONE);
-        VBox content = new VBox(8, new Label("Select the text to style"), selection,
-                new Label("Font size (6–96 pt)"), size, new Label("Font weight"), weight, error);
+        VBox content = new VBox(8, new Label("Select the text to style"), selection, preset,
+                new Label("Font size (6–96 pt)"), size, new Label("Font weight"), weight, error, paused);
         content.setPadding(new Insets(16));
         content.setPrefWidth(560);
         var pane = dialog.getDialogPane();
         pane.setContent(content);
         pane.getButtonTypes().addAll(apply, ButtonType.CANCEL);
+        for (Control control : new Control[]{preset, size, weight}) control.disableProperty().bind(writable.not());
+        pane.lookupButton(apply).disableProperty().bind(writable.not());
         pane.lookupButton(apply).addEventFilter(ActionEvent.ACTION, event -> {
             try {
                 var range = selection.getSelection();
@@ -76,5 +95,9 @@ public final class ArticleStyles {
             }
         });
         return dialog;
+    }
+
+    private record Preset(String name, TextStyle style) {
+        @Override public String toString() { return name; }
     }
 }

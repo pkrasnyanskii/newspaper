@@ -54,8 +54,8 @@ class CollaborationTest {
             journalist.add(article);
             designer.poll();
             UUID page = UUID.randomUUID();
-            refusal(403, () -> editor.send(editor.change(Kind.ADD_PAGE, page, editor.snapshot().revision(), null)));
-            designer.send(designer.change(Kind.ADD_PAGE, page, designer.snapshot().revision(), null));
+            refusal(403, () -> editor.send(editor.layoutChange(Kind.ADD_PAGE, page, null)));
+            designer.send(designer.layoutChange(Kind.ADD_PAGE, page, null));
             designer.lock(article.id());
             refusal(409, () -> journalist.lock(article.id()));
             var style = new StyledRange(0, 1, new TextStyle(19, TextStyle.Weight.BOLD));
@@ -69,22 +69,21 @@ class CollaborationTest {
             journalist.unlock(article.id());
             designer.poll();
             var layout = new Page.Layout(2, Page.DEFAULT_LAYOUT.margins(), "Campus");
-            designer.send(designer.change(Kind.UPDATE_LAYOUT, page, designer.snapshot().revision(), layout));
-            designer.send(designer.change(Kind.SAVE_TEMPLATE, page, designer.snapshot().revision(), "Standard"));
+            designer.send(designer.layoutChange(Kind.UPDATE_LAYOUT, page, layout));
+            designer.send(designer.layoutChange(Kind.SAVE_TEMPLATE, page, "Standard"));
             var box = new Page.Box(20, 30, 70, 40);
-            designer.send(designer.change(Kind.PLACE_BLOCK, article.id(), designer.snapshot().revision(),
+            designer.send(designer.layoutChange(Kind.PLACE_BLOCK, article.id(),
                     new Placement(page, box, null)));
             ImageAsset standalone = image(0xAABBDD);
             designer.upload(standalone);
-            designer.send(designer.change(Kind.PLACE_BLOCK, UUID.randomUUID(), designer.snapshot().revision(),
+            designer.send(designer.layoutChange(Kind.PLACE_BLOCK, UUID.randomUUID(),
                     new Placement(page, new Page.Box(120, 30, 50, 40), hash(standalone))));
             editor.poll();
             ImageAsset advertisement = image(0x880022);
             editor.upload(advertisement);
             var ad = new AdvertisementData("Subscribe", hash(advertisement), page, new Page.Box(90, 100, 50, 30));
-            refusal(403, () -> designer.send(designer.change(Kind.PUT_ADVERTISEMENT, UUID.randomUUID(),
-                    designer.snapshot().revision(), ad)));
-            editor.send(editor.change(Kind.PUT_ADVERTISEMENT, UUID.randomUUID(), editor.snapshot().revision(), ad));
+            refusal(403, () -> designer.send(designer.layoutChange(Kind.PUT_ADVERTISEMENT, UUID.randomUUID(), ad)));
+            editor.send(editor.layoutChange(Kind.PUT_ADVERTISEMENT, UUID.randomUUID(), ad));
             designer.poll();
             journalist.poll();
             assertEquals(editor.issue(), designer.issue());
@@ -161,7 +160,7 @@ class CollaborationTest {
             refusal(409, () -> journalist.send(update));
             journalist.lock(article.id()); designer.poll();
             assertEquals(Role.JOURNALIST, designer.snapshot().locks().getFirst().role());
-            refusal(409, () -> designer.lock(article.id()));
+            assertEquals(FailureCode.ARTICLE_LOCKED, refusal(409, () -> designer.lock(article.id())).code());
             refusal(403, () -> designer.unlock(article.id()));
             journalist.send(update); journalist.unlock(article.id());
             designer.lock(article.id());
@@ -217,16 +216,123 @@ class CollaborationTest {
             assertTrue(recovered, "Every accepted edit must reach recovery within five seconds");
             UUID oldEpoch = journalist.snapshot().epoch();
             var stale = journalist.change(Kind.UPDATE_DETAILS, journalist.issue().id(), 0, DETAILS);
+            byte[] crashBackup = Files.readAllBytes(recovery);
             server.close(); server = null;
+            assertFalse(Files.exists(recovery), "A normal shutdown clears the recovery file");
+            Files.write(recovery, crashBackup);
             assertThrows(IOException.class, journalist::poll);
             assertEquals("Recover me", journalist.issue().articles().getFirst().title(), "Last known state is retained offline");
             try (var restarted = new HttpIssueServer(directory, "127.0.0.1", port)) {
                 journalist.poll();
                 assertNotEquals(oldEpoch, journalist.snapshot().epoch());
+                assertNotNull(journalist.snapshot().recovery());
+                assertNull(journalist.issue(), "The draft is offered before it becomes the shared issue");
+                refusal(403, () -> journalist.resolveRecovery(true));
+                try (var recoveringEditor = client(restarted, Role.EDITOR)) {
+                    assertEquals(FailureCode.RECOVERY_PENDING, refusal(409, () -> recoveringEditor.create(DETAILS)).code());
+                    recoveringEditor.resolveRecovery(true);
+                }
+                journalist.poll();
                 assertEquals(article, journalist.issue().articles().getFirst());
                 refusal(409, () -> journalist.send(stale));
             }
         } finally { if (server != null) server.close(); }
+    }
+
+    @Test void corruptRecoveryDoesNotPreventTheServerFromOpeningAValidIssue() throws Exception {
+        Path recovery = Files.writeString(directory.resolve("recovery.issue"), "invalid archive");
+        try (var server = new HttpIssueServer(directory, "127.0.0.1", 0);
+             var editor = client(server, Role.EDITOR)) {
+            assertNotNull(editor.snapshot().recovery());
+            assertNotNull(editor.snapshot().recoveryError());
+            refusal(422, () -> editor.resolveRecovery(true));
+            assertEquals("invalid archive", Files.readString(recovery));
+            editor.resolveRecovery(false);
+            assertNull(editor.snapshot().recovery());
+            assertFalse(Files.exists(recovery));
+            editor.create(DETAILS);
+            editor.save("campus.issue", false);
+            assertFalse(Files.exists(recovery), "An explicit save clears recovery");
+        }
+    }
+
+    @Test void placementOfDifferentBlocksCanProceedConcurrentlyButStalePlacementCannot() throws Exception {
+        try (var server = new HttpIssueServer(directory, "127.0.0.1", 0);
+             var editor = client(server, Role.EDITOR); var journalist = client(server, Role.JOURNALIST);
+             var first = client(server, Role.LAYOUT_DESIGNER); var second = client(server, Role.LAYOUT_DESIGNER)) {
+            editor.create(DETAILS); journalist.poll();
+            Article article = Article.create("Headline", "", "", List.of());
+            journalist.add(article);
+            first.poll();
+            UUID page = UUID.randomUUID();
+            first.send(first.layoutChange(Kind.ADD_PAGE, page, null));
+            editor.poll();
+            UUID ad = UUID.randomUUID();
+            var box = new Page.Box(20, 25, 50, 40);
+            editor.send(editor.layoutChange(Kind.PUT_ADVERTISEMENT, ad, new AdvertisementData("Ad", null, page, box)));
+            first.poll(); second.poll();
+            var staleAd = second.layoutChange(Kind.PLACE_BLOCK, ad, new Placement(page, box, null));
+            var placeArticle = second.layoutChange(Kind.PLACE_BLOCK, article.id(), new Placement(page, box, null));
+            first.send(first.layoutChange(Kind.UNPLACE_BLOCK, ad, null));
+            second.send(placeArticle);
+            assertEquals(FailureCode.STALE_VERSION, refusal(409, () -> second.send(staleAd)).code());
+            second.send(second.layoutChange(Kind.PLACE_BLOCK, ad, new Placement(page, box, null)));
+            assertEquals(2, second.issue().pages().getFirst().placements().size());
+            assertEquals(1, second.snapshot().issue().contents().getFirst().pageNumber());
+        }
+    }
+
+    @Test void refusalsForInvalidStylesAndAdvertisementsKeepTheAcceptedIssue() throws Exception {
+        try (var server = new HttpIssueServer(directory, "127.0.0.1", 0);
+             var editor = client(server, Role.EDITOR); var journalist = client(server, Role.JOURNALIST);
+             var designer = client(server, Role.LAYOUT_DESIGNER)) {
+            editor.create(DETAILS);
+            journalist.poll();
+            Article article = Article.create("Headline", "", "Body", List.of());
+            journalist.add(article);
+            designer.poll();
+            UUID page = UUID.randomUUID();
+            designer.send(designer.layoutChange(Kind.ADD_PAGE, page, null));
+            designer.lock(article.id());
+            var badStyle = Map.of("start", 0, "end", 2, "style", Map.of("fontSize", 200, "fontWeight", "BOLD"));
+            refusal(422, () -> designer.send(designer.change(Kind.STYLE_ARTICLE, article.id(),
+                    designer.snapshot().version(article.id()), badStyle)));
+            designer.unlock(article.id());
+            editor.poll();
+            UUID advertisement = UUID.randomUUID();
+            Issue accepted = editor.issue();
+            long revision = editor.snapshot().revision();
+            refusal(422, () -> editor.send(editor.layoutChange(Kind.PUT_ADVERTISEMENT, advertisement,
+                    new AdvertisementData("  ", null, page, new Page.Box(20, 25, 50, 30)))));
+            var outside = refusal(422, () -> editor.send(editor.layoutChange(Kind.PUT_ADVERTISEMENT, advertisement,
+                    new AdvertisementData("Offer", null, page, new Page.Box(0, 0, 50, 30)))));
+            assertTrue(outside.getMessage().contains("printable area"));
+            editor.refresh();
+            assertEquals(accepted, editor.issue());
+            assertEquals(revision, editor.snapshot().revision());
+            assertTrue(editor.issue().articles().getFirst().styledRanges().isEmpty());
+        }
+    }
+
+    @Test void failedOpenAndSavePreserveTheSharedIssueAndItsDraft() throws Exception {
+        try (var server = new HttpIssueServer(directory, "127.0.0.1", 0);
+             var editor = client(server, Role.EDITOR)) {
+            editor.create(DETAILS);
+            Issue accepted = editor.issue();
+            long revision = editor.snapshot().revision();
+            Path folder = directory.resolve("issues");
+            Files.writeString(folder.resolve("broken.issue"), "invalid archive");
+            assertEquals(FailureCode.FILE_EXISTS, refusal(409, () -> editor.save("broken.issue", false)).code());
+            refusal(422, () -> editor.open("broken.issue"));
+            Path occupied = Files.createDirectory(folder.resolve("directory.issue"));
+            Files.writeString(occupied.resolve("marker"), "keep");
+            refusal(422, () -> editor.save("directory.issue", true));
+            editor.refresh();
+            assertEquals(accepted, editor.issue());
+            assertTrue(editor.snapshot().unsaved());
+            assertEquals(revision, editor.snapshot().revision());
+            assertEquals("keep", Files.readString(occupied.resolve("marker")));
+        }
     }
 
     @Test void malformedImagesAndUnsafeFileNamesAreRejectedWithoutChangingIssue() throws Exception {

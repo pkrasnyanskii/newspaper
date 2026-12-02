@@ -14,14 +14,15 @@ import static ru.nsu.newspaper.protocol.Protocol.*;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.UUID;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 public final class PagesPane extends ScrollPane implements AutoCloseable {
     private final Window owner;
-    private final Consumer<PageEdit> changed;
+    private final BiConsumer<PageEdit, Snapshot> changed;
+    private final Supplier<Snapshot> snapshot;
     private final BooleanProperty canLayout = new SimpleBooleanProperty();
     private final BooleanProperty canEditAds = new SimpleBooleanProperty();
     private final ComboBox<Choice<Page>> pages = new ComboBox<>();
@@ -38,15 +39,16 @@ public final class PagesPane extends ScrollPane implements AutoCloseable {
 
     public record PageEdit(Kind kind, UUID target, Object data, ImageAsset image) {}
 
-    public PagesPane(Window owner, Consumer<PageEdit> changed) {
+    public PagesPane(Window owner, Supplier<Snapshot> snapshot, BiConsumer<PageEdit, Snapshot> changed) {
         this.owner = owner;
+        this.snapshot = snapshot;
         this.changed = changed;
         addPage.setOnAction(event -> change(Kind.ADD_PAGE, UUID.randomUUID(), null));
         Button removePage = button("Remove page", () -> {
             Page selected = page();
-            Issue initial = issue;
-            if (confirm("Remove the selected page and its placements?") && stillCurrent(initial)) {
-                change(Kind.REMOVE_PAGE, selected.id(), null);
+            Snapshot initial = snapshot.get();
+            if (confirm("Remove the selected page and its placements?")) {
+                changed.accept(new PageEdit(Kind.REMOVE_PAGE, selected.id(), null, null), initial);
             }
         });
         Button layout = button("Columns and margins...", this::editLayout);
@@ -56,18 +58,20 @@ public final class PagesPane extends ScrollPane implements AutoCloseable {
         applyTemplate.disableProperty().bind(templates.valueProperty().isNull().or(canLayout.not()));
         templates.setPromptText("Choose a template");
         Button article = button("Place article...", this::placeArticle);
+        Button placeAd = button("Place advertisement...", () -> placeExistingAd(ads.getValue().value()));
         Button image = button("Place image...", () -> editBlock(null, null));
         Button addAd = button("New advertisement...", () -> editAdvertisement(null));
         Button editAd = button("Edit advertisement...", () -> editAdvertisement(ads.getValue().value()));
         Button removeAd = button("Delete advertisement", () -> {
             UUID id = ads.getValue().value().id();
-            Issue initial = issue;
-            if (confirm("Delete the selected advertisement?") && stillCurrent(initial)) {
-                change(Kind.DELETE_ADVERTISEMENT, id, null);
+            Snapshot initial = snapshot.get();
+            if (confirm("Delete the selected advertisement?")) {
+                changed.accept(new PageEdit(Kind.DELETE_ADVERTISEMENT, id, null, null), initial);
             }
         });
         editAd.disableProperty().bind(ads.valueProperty().isNull().or(canEditAds.not()));
         removeAd.disableProperty().bind(ads.valueProperty().isNull().or(canEditAds.not()));
+        placeAd.disableProperty().bind(ads.valueProperty().isNull().or(canLayout.not()));
         addAd.disableProperty().bind(canEditAds.not());
         ads.setPromptText("Choose an advertisement");
         Button editBlock = button("Edit placement...", () -> {
@@ -90,7 +94,7 @@ public final class PagesPane extends ScrollPane implements AutoCloseable {
         });
         pageInfo.setWrapText(true);
         pageControls = new VBox(10, pageInfo, row(layout, removePage), row(templates, applyTemplate, saveTemplate),
-                row(article, image, addAd), row(ads, editAd, removeAd), blocks, row(editBlock, unplace));
+                row(article, image, addAd), row(ads, placeAd, editAd, removeAd), blocks, row(editBlock, unplace));
         pageControls.setMinWidth(0);
         preview.setMinWidth(0);
         GridPane workspace = new GridPane();
@@ -212,6 +216,7 @@ public final class PagesPane extends ScrollPane implements AutoCloseable {
     }
 
     private void editLayout() {
+        Issue initial = issue;
         Page selected = page();
         Page.Layout current = selected.layout();
         TextField columns = new TextField(Integer.toString(current.columns()));
@@ -223,7 +228,7 @@ public final class PagesPane extends ScrollPane implements AutoCloseable {
         edit("Page layout", error -> {
             var layout = new Page.Layout(Integer.parseInt(columns.getText().strip()),
                     new Page.Margins(value(top), value(right), value(bottom), value(left)), header.getText());
-            issue.updateLayout(selected.id(), layout);
+            initial.updateLayout(selected.id(), layout);
             return new PageEdit(Kind.UPDATE_LAYOUT, selected.id(), layout, null);
         },
                 field("Text columns", columns), field("Top margin (mm)", top), field("Right margin (mm)", right),
@@ -231,10 +236,11 @@ public final class PagesPane extends ScrollPane implements AutoCloseable {
     }
 
     private void saveTemplate() {
+        Issue initial = issue;
         UUID pageId = page().id();
         TextField name = new TextField();
         edit("Save page template", error -> {
-            issue.saveTemplate(pageId, name.getText());
+            initial.saveTemplate(pageId, name.getText());
             return new PageEdit(Kind.SAVE_TEMPLATE, pageId, name.getText(), null);
         }, field("Name", name));
     }
@@ -254,25 +260,43 @@ public final class PagesPane extends ScrollPane implements AutoCloseable {
 
     private void editBlock(UUID id, Page.Placement existing) {
         Page selected = page();
+        ComboBox<Choice<Page>> target = pagePicker(selected);
         boolean standalone = existing == null || existing.image() != null;
         ImageField image = new ImageField("Choose image...", () -> {});
         if (standalone && existing != null) image.setImage(existing.image());
         BoxFields box = new BoxFields(existing == null ? defaultBox(selected) : existing.box());
         edit(standalone ? "Place standalone image" : "Edit placement", error -> {
-            Page.Box placement = box.in(selected, error);
+            Page destination = target.getValue().value();
+            Page.Box placement = box.in(destination, error);
             if (placement == null) return null;
             ImageAsset asset = standalone ? image.image() : null;
+            if (standalone && image.invalidProperty().get()) throw new IllegalArgumentException("Choose a supported image or keep the current one.");
             if (standalone && asset == null) throw new IllegalArgumentException("Choose an image.");
             return new PageEdit(Kind.PLACE_BLOCK, id == null ? UUID.randomUUID() : id,
-                    new Placement(selected.id(), placement, optionalHash(asset)), asset);
-        }, standalone ? new VBox(8, image, box) : box);
+                    new Placement(destination.id(), placement, optionalHash(asset)), asset);
+        }, field("Page", target), standalone ? new VBox(8, image, box) : box);
+    }
+
+    private ComboBox<Choice<Page>> pagePicker(Page selected) {
+        ComboBox<Choice<Page>> target = new ComboBox<>();
+        target.getItems().setAll(pageChoices());
+        target.getItems().stream().filter(choice -> choice.value().id().equals(selected.id())).findFirst()
+                .ifPresent(target.getSelectionModel()::select);
+        return target;
+    }
+
+    private void placeExistingAd(Advertisement ad) {
+        Page selected = page();
+        BoxFields box = new BoxFields(defaultBox(selected));
+        edit("Place advertisement", error -> {
+            Page.Box placement = box.in(selected, error);
+            return placement == null ? null : new PageEdit(Kind.PLACE_BLOCK, ad.id(),
+                    new Placement(selected.id(), placement, null), null);
+        }, box);
     }
 
     private void editAdvertisement(Advertisement existing) {
-        ComboBox<Choice<Page>> target = new ComboBox<>();
-        target.getItems().setAll(pageChoices());
-        target.getItems().stream().filter(choice -> choice.value().id().equals(page().id())).findFirst()
-                .ifPresent(target.getSelectionModel()::select);
+        ComboBox<Choice<Page>> target = pagePicker(page());
         Page.Box current = defaultBox(page());
         if (existing != null) {
             for (Choice<Page> choice : target.getItems()) {
@@ -291,6 +315,7 @@ public final class PagesPane extends ScrollPane implements AutoCloseable {
         if (existing != null) image.setImage(existing.image());
         BoxFields box = new BoxFields(current);
         edit(existing == null ? "New advertisement" : "Edit advertisement", error -> {
+            if (image.invalidProperty().get()) throw new IllegalArgumentException("Choose a supported image or keep the current one.");
             Advertisement ad = new Advertisement(existing == null ? UUID.randomUUID() : existing.id(),
                     text.getText(), image.image());
             Page selected = target.getValue().value();
@@ -306,7 +331,7 @@ public final class PagesPane extends ScrollPane implements AutoCloseable {
     }
 
     private void edit(String title, Function<Label, PageEdit> save, Node... fields) {
-        Issue initial = issue;
+        Snapshot initial = snapshot.get();
         Dialog<PageEdit> dialog = new Dialog<>();
         dialog.initOwner(owner);
         dialog.setTitle(title);
@@ -323,14 +348,10 @@ public final class PagesPane extends ScrollPane implements AutoCloseable {
         VBox.setVgrow(scroll, Priority.ALWAYS);
         pane.setContent(wrapper);
         pane.getButtonTypes().addAll(ButtonType.APPLY, ButtonType.CANCEL);
+        pane.lookupButton(ButtonType.APPLY).disableProperty().bind(canLayout.or(canEditAds).not());
         pane.lookupButton(ButtonType.APPLY).addEventFilter(ActionEvent.ACTION, event -> {
             try {
                 error.setText("");
-                if (!Objects.equals(initial, issue)) {
-                    error.setText("The issue changed. Close this dialog and reopen the latest version.");
-                    event.consume();
-                    return;
-                }
                 PageEdit result = save.apply(error);
                 if (result == null) {
                     event.consume();
@@ -343,19 +364,11 @@ public final class PagesPane extends ScrollPane implements AutoCloseable {
                 event.consume();
             }
         });
-        dialog.showAndWait().ifPresent(changed);
+        dialog.showAndWait().ifPresent(edit -> changed.accept(edit, initial));
     }
 
     private void change(Kind kind, UUID target, Object data) {
-        changed.accept(new PageEdit(kind, target, data, null));
-    }
-
-    private boolean stillCurrent(Issue initial) {
-        if (Objects.equals(initial, issue)) return true;
-        Alert alert = new Alert(Alert.AlertType.ERROR, "The issue changed. Review the current page and try again.");
-        alert.initOwner(owner);
-        alert.showAndWait();
-        return false;
+        changed.accept(new PageEdit(kind, target, data, null), snapshot.get());
     }
 
     private boolean confirm(String message) {
@@ -397,6 +410,7 @@ public final class PagesPane extends ScrollPane implements AutoCloseable {
     }
 
     private final class BoxFields extends VBox {
+        private final PageFormat format = issue.pageFormat();
         private final TextField x;
         private final TextField y;
         private final TextField width;
@@ -415,10 +429,10 @@ public final class PagesPane extends ScrollPane implements AutoCloseable {
 
         Page.Box in(Page page, Label error) {
             Page.Box box = new Page.Box(value(x), value(y), value(width), value(height));
-            return switch (page.checkPlacement(issue.pageFormat(), box)) {
+            return switch (page.checkPlacement(format, box)) {
                 case FITS -> box;
                 case OUTSIDE_PRINTABLE_AREA -> {
-                    error.setText(page.printableBoundsMessage(issue.pageFormat()));
+                    error.setText(page.printableBoundsMessage(format));
                     yield null;
                 }
             };

@@ -3,6 +3,7 @@ package ru.nsu.newspaper;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.beans.value.ChangeListener;
+import javafx.beans.property.SimpleBooleanProperty;
 import javafx.concurrent.Task;
 import javafx.geometry.Insets;
 import javafx.scene.Node;
@@ -45,6 +46,7 @@ public final class MainApp extends Application {
     private final Button discard = new Button("Discard draft");
     private final Button disconnect = new Button("Disconnect");
     private final Button export = new Button("Export PDF...");
+    private final Button recover = new Button("Review recovery...");
     private final ImageField coverImage = new ImageField("Choose cover image...", this::detailsEdited);
     private final ListView<String> contents = new ListView<>();
     private volatile IssueClient client;
@@ -58,6 +60,9 @@ public final class MainApp extends Application {
     private boolean online;
     private boolean busy;
     private boolean exporting;
+    private boolean styling;
+    private final SimpleBooleanProperty stylingWritable = new SimpleBooleanProperty();
+    private UUID offeredRecovery;
     private boolean loading;
     private boolean detailsDirty;
     private long detailsVersion;
@@ -81,6 +86,7 @@ public final class MainApp extends Application {
         title.textProperty().addListener(edited); number.textProperty().addListener(edited);
         date.valueProperty().addListener(edited); date.getEditor().textProperty().addListener(edited);
         format.valueProperty().addListener(edited);
+        coverImage.invalidProperty().addListener((o, old, invalid) -> refreshAccess());
         stage.setMinWidth(360); stage.setMinHeight(360);
         stage.setOnCloseRequest(event -> { if (!confirmDraft()) event.consume(); });
         connectionScreen();
@@ -143,16 +149,21 @@ public final class MainApp extends Application {
         create.setId("new-issue"); open.setId("open-issue"); save.setId("save-issue"); apply.setId("apply-details");
         create.setOnAction(event -> createIssue()); open.setOnAction(event -> openIssue()); save.setOnAction(event -> saveIssue());
         export.setOnAction(event -> exportIssue());
-        apply.setOnAction(event -> applyDetails()); discard.setOnAction(event -> { detailsDirty = false; loadDetails(); refreshAccess(); });
+        apply.setOnAction(event -> applyDetails()); discard.setOnAction(event -> {
+            detailsDirty = false; coverImage.clearError(); loadDetails(); refreshAccess();
+        });
+        recover.setOnAction(event -> reviewRecovery());
+        recover.managedProperty().bind(recover.visibleProperty());
         disconnect.setOnAction(event -> {
             if (!confirmDraft()) return;
             submit(() -> { try { client.disconnect(); } catch (java.io.IOException ignored) { } return null; }, ignored -> {
                 client.close(); client = null; shown = null; issue = null; detailsDirty = false; articles = null;
+                offeredRecovery = null; coverImage.clearError();
                 pages.close(); pages = null;
                 connectionScreen();
             }, this::error);
         });
-        FlowPane actions = new FlowPane(10, 10, create, open, save, export, disconnect);
+        FlowPane actions = new FlowPane(10, 10, create, open, save, export, recover, disconnect);
         for (Node node : actions.getChildren()) ((Button) node).setMinWidth(Region.USE_PREF_SIZE);
         VBox header = new VBox(12, heading, actions); header.setPadding(new Insets(16, 24, 16, 24));
         articles = new ArticlesPane(stage, new ArticlesPane.Actions() {
@@ -162,9 +173,10 @@ public final class MainApp extends Application {
             public void style(Article article) { styleArticle(article); }
         });
         articlesTab = new Tab("Articles", articles);
-        pages = new PagesPane(stage, this::applyPageEdit);
+        pages = new PagesPane(stage, () -> shown, this::applyPageEdit);
         contents.setPlaceholder(new Label("Add an article to populate the table of contents."));
-        VBox contentsView = new VBox(12, new Label("Page numbers update automatically from the layout."), contents);
+        contents.setEditable(false);
+        VBox contentsView = new VBox(12, new Label("Page numbers come from the layout and cannot be edited here."), contents);
         contentsView.setPadding(new Insets(24));
         VBox.setVgrow(contents, Priority.ALWAYS);
         TabPane tabs = new TabPane(new Tab("Issue details", issueDetails()), articlesTab,
@@ -254,15 +266,22 @@ public final class MainApp extends Application {
                 || !Objects.equals(issue == null ? null : issue.id(), value.issue() == null ? null : value.issue().id());
         boolean contentChanged = shown == null || shown.revision() != value.snapshot().revision() || replaced;
         shown = value.snapshot(); issue = value.issue(); sessionId = value.sessionId();
-        if (!detailsDirty) loadDetails();
+        if (!detailsDirty) {
+            if (replaced) coverImage.clearError();
+            loadDetails();
+        }
         if (contentChanged) {
             articles.setIssue(issue);
             pages.setIssue(issue);
-            contents.getItems().setAll(issue == null ? List.of() : issue.contents().stream()
+            contents.getItems().setAll(issue == null ? List.of() : shown.issue().contents().stream()
                     .map(entry -> (entry.pageNumber() == null ? "-" : entry.pageNumber()) + "    " + entry.title()).toList());
         }
         articlesTab.setText("Articles (" + (issue == null ? 0 : issue.articles().size()) + ")");
         refreshAccess();
+        if (shown.recovery() != null && client.role() == Role.EDITOR && !shown.epoch().equals(offeredRecovery)) {
+            offeredRecovery = shown.epoch();
+            Platform.runLater(this::reviewRecovery);
+        }
     }
     private void loadDetails() {
         loading = true;
@@ -277,35 +296,65 @@ public final class MainApp extends Application {
     }
     private void refreshAccess() {
         if (client == null || articles == null || shown == null) return;
-        boolean editDetails = online && !busy && client.role() == Role.EDITOR;
+        boolean pendingRecovery = shown.recovery() != null;
+        boolean isEditor = client.role() == Role.EDITOR;
+        boolean editDetails = online && !busy && isEditor && !pendingRecovery;
         for (var control : new Control[]{title, number, date, format}) control.setDisable(!editDetails);
         coverImage.setDisable(!editDetails);
-        create.setDisable(!editDetails); open.setDisable(!editDetails); save.setDisable(!editDetails || issue == null || detailsDirty);
+        create.setDisable(!editDetails || coverImage.invalidProperty().get()); open.setDisable(!editDetails);
+        save.setDisable(!editDetails || issue == null || detailsDirty);
+        recover.setVisible(isEditor && pendingRecovery);
+        recover.setDisable(!online || busy);
         export.setDisable(!editDetails || issue == null || issue.pages().isEmpty() || exporting);
         discard.setDisable(!detailsDirty || busy);
         disconnect.setDisable(busy);
         boolean conflict = detailsDirty && (!Objects.equals(detailsEpoch, shown.epoch())
                 || !Objects.equals(detailsIssue, issue == null ? null : issue.id())
                 || issue != null && detailsVersion != shown.version(issue.id()));
-        apply.setDisable(!editDetails || issue == null || !detailsDirty || conflict);
+        apply.setDisable(!editDetails || issue == null || !detailsDirty || conflict || coverImage.invalidProperty().get());
         draftStatus.setText(conflict ? "Issue details changed on the server. Discard this draft to reload them."
                 : detailsDirty ? "Details are a local draft. Apply them before saving the issue." : "");
         articles.setAccess(client.role(), online && !busy, sessionId, shown.locks());
         pages.setAccess(client.role(), online && !busy);
         String connection = online ? (busy ? "Working..." : "Connected") : "Connection lost · Read-only · Reconnecting...";
-        status.setText(connection + " · " + client.role() + " · " + (issue == null ? "No issue is open"
+        status.setText(connection + " · " + client.role() + " · " + (pendingRecovery ? "Awaiting Editor's recovery decision"
+                : issue == null ? "No issue is open"
                 : Objects.toString(shown.currentFile(), "Untitled issue") + (shown.unsaved() ? " · Changes pending file save" : " · Saved"))
                 + (shown.recoveryError() == null ? "" : " · " + shown.recoveryError()));
         stage.setTitle("Newspaper — " + client.role() + (online ? "" : " — Offline"));
-        if (editor != null) {
+        if (editor != null || styling) {
             boolean sameIssue = issue != null && Objects.equals(editingIssue, issue.id()) && editingEpoch.equals(shown.epoch());
             boolean ownsLock = editingId == null || shown.locks().stream().anyMatch(lock ->
                     lock.articleId().equals(editingId) && lock.sessionId().equals(sessionId)) && shown.version(editingId) == editingVersion;
             boolean allowed = online && !busy && sameIssue && ownsLock;
-            editor.setPending(busy);
-            editor.setWritable(allowed, allowed ? "" : !online ? "Connection lost. Your draft stays here; editing is paused."
-                    : busy ? "Sending..." : "The issue or edit lock changed. Copy any text you need, then cancel and reopen the article. This draft has not been sent.");
+            stylingWritable.set(allowed);
+            if (editor != null) {
+                editor.setPending(busy);
+                editor.setWritable(allowed, allowed ? "" : !online ? "Connection lost. Your draft stays here; editing is paused."
+                        : busy ? "Sending..." : "The issue or edit lock changed. Copy any text you need, then cancel and reopen the article. This draft has not been sent.");
+            }
         }
+    }
+
+    private void reviewRecovery() {
+        if (!recover.isVisible() || recover.isDisabled() || shown == null || shown.recovery() == null) return;
+        Snapshot baseline = shown;
+        ButtonType restore = new ButtonType("Restore", ButtonBar.ButtonData.OK_DONE);
+        ButtonType remove = new ButtonType("Discard recovery", ButtonBar.ButtonData.NO);
+        String text = baseline.recoveryError();
+        if (text == null) {
+            String name = baseline.recovery().currentFile();
+            text = "Restore the unsaved changes for " + (name == null ? "the untitled issue" : name) + "?";
+        }
+        Alert prompt = new Alert(Alert.AlertType.CONFIRMATION, text, restore, remove, ButtonType.CANCEL);
+        prompt.initOwner(stage);
+        prompt.setHeaderText("Issue recovery");
+        prompt.getDialogPane().lookupButton(restore).setDisable(baseline.recoveryError() != null);
+        ButtonType decision = prompt.showAndWait().orElse(ButtonType.CANCEL);
+        if (decision == ButtonType.CANCEL) return;
+        var request = new RecoveryDecision(baseline.epoch(), baseline.revision(), decision == restore);
+        submit(() -> { client.resolveRecovery(request); return null; },
+                ignored -> { detailsDirty = false; loadDetails(); }, this::error);
     }
 
     private Details details() {
@@ -322,8 +371,8 @@ public final class MainApp extends Application {
         try {
             Details value = details();
             ImageAsset image = coverImage.image();
-            if (issue != null && !confirm("Create a new shared issue?", "This replaces the issue for every connected user. Save the current issue first if you need it.")) return;
             Change command = change(Kind.CREATE_ISSUE, null, shown.revision(), value);
+            if (issue != null && !confirm("Create a new shared issue?", "This replaces the issue for every connected user. Save the current issue first if you need it.")) return;
             submit(() -> { client.upload(image); client.send(command); return null; },
                     result -> { detailsDirty = false; loadDetails(); }, this::error);
         } catch (RuntimeException e) { error(e); }
@@ -337,16 +386,17 @@ public final class MainApp extends Application {
         } catch (RuntimeException e) { error(e); }
     }
     private void saveIssue() {
+        Snapshot baseline = shown;
         TextInputDialog dialog = new TextInputDialog(shown.currentFile() == null ? "issue-" + issue.issueNumber() + ".issue" : shown.currentFile());
         dialog.initOwner(stage); dialog.setTitle("Save on server"); dialog.setHeaderText("File name in the server's issues folder");
         dialog.showAndWait().ifPresent(name -> {
             String target = name.endsWith(".issue") ? name : name + ".issue";
-            boolean overwrite = Objects.equals(target, shown.currentFile());
-            FileRequest request = new FileRequest(shown.epoch(), shown.revision(), target, overwrite);
+            boolean overwrite = Objects.equals(target, baseline.currentFile());
+            FileRequest request = new FileRequest(baseline.epoch(), baseline.revision(), target, overwrite);
             submit(() -> { client.save(request); return null; }, result -> {}, e -> {
-                if (e instanceof ServerException refusal && refusal.status() == 409 && e.getMessage().contains("file exists")
+                if (e instanceof ServerException refusal && refusal.code() == FailureCode.FILE_EXISTS
                         && confirm("Replace file?", "Replace " + target + " on the server?")) {
-                    FileRequest replacement = new FileRequest(shown.epoch(), shown.revision(), target, true);
+                    FileRequest replacement = new FileRequest(baseline.epoch(), baseline.revision(), target, true);
                     submit(() -> { client.save(replacement); return null; }, result -> {}, this::error);
                 } else error(e);
             });
@@ -356,11 +406,12 @@ public final class MainApp extends Application {
         if (!confirmDraft()) return;
         submit(() -> client.files(), files -> {
             if (files.isEmpty()) { error(new Exception("No .issue files in the server's issues folder yet.")); return; }
+            Snapshot baseline = shown;
             ChoiceDialog<String> dialog = new ChoiceDialog<>(files.getFirst(), files);
             dialog.initOwner(stage); dialog.setTitle("Open on server"); dialog.setHeaderText("Choose the shared issue");
             dialog.showAndWait().ifPresent(name -> {
-                if (issue != null && !confirm("Replace the shared issue?", "All connected users will switch to " + name + ". Save the current issue first if you need it.")) return;
-                FileRequest request = new FileRequest(shown.epoch(), shown.revision(), name, false);
+                if (baseline.issue() != null && !confirm("Replace the shared issue?", "All connected users will switch to " + name + ". Save the current issue first if you need it.")) return;
+                FileRequest request = new FileRequest(baseline.epoch(), baseline.revision(), name, false);
                 submit(() -> { client.open(request); return null; }, result -> { detailsDirty = false; loadDetails(); }, this::error);
             });
         }, this::error);
@@ -380,7 +431,20 @@ public final class MainApp extends Application {
             UUID epoch = shown.epoch();
             UUID issueId = issue.id();
             long version = shown.version(article.id());
-            var range = ArticleStyles.editor(stage, current).showAndWait();
+            editingId = article.id();
+            editingIssue = issueId;
+            editingEpoch = epoch;
+            editingVersion = version;
+            styling = true;
+            refreshAccess();
+            Optional<StyledRange> range;
+            try {
+                range = ArticleStyles.editor(stage, current, stylingWritable).showAndWait();
+            } finally {
+                styling = false;
+                editingId = null;
+                stylingWritable.set(false);
+            }
             Change command = range.map(style -> new Change(UUID.randomUUID(), epoch, issueId, article.id(), version,
                     Kind.STYLE_ARTICLE, JSON.valueToTree(style))).orElse(null);
             submit(() -> {
@@ -391,9 +455,13 @@ public final class MainApp extends Application {
         }, this::error);
     }
 
-    private void applyPageEdit(PagesPane.PageEdit edit) {
-        if (!online || busy || issue == null || !client.role().canPerform(edit.kind())) return;
-        Change command = change(edit.kind(), edit.target(), shown.revision(), edit.data());
+    private void applyPageEdit(PagesPane.PageEdit edit, Snapshot baseline) {
+        if (!online || busy || issue == null || !client.role().canPerform(edit.kind())) {
+            error(new IllegalStateException("The issue is read-only. Reconnect and try again."));
+            return;
+        }
+        Change command = new Change(UUID.randomUUID(), baseline.epoch(), baseline.issue().id(), edit.target(),
+                baseline.layoutVersion(edit.target()), edit.kind(), JSON.valueToTree(edit.data()));
         submit(() -> { client.upload(edit.image()); client.send(command); return null; }, ignored -> {
             if (edit.kind() == Kind.ADD_PAGE) pages.selectPage(edit.target());
         }, this::error);
@@ -401,10 +469,12 @@ public final class MainApp extends Application {
 
     private void exportIssue() {
         if (export.isDisabled()) return;
-        Issue snapshot = issue;
+        UUID expectedIssue = issue.id();
+        UUID expectedEpoch = shown.epoch();
+        IssueClient active = client;
         FileChooser chooser = new FileChooser();
         chooser.setTitle("Export issue to PDF");
-        chooser.setInitialFileName("issue-" + snapshot.issueNumber() + ".pdf");
+        chooser.setInitialFileName("issue-" + issue.issueNumber() + ".pdf");
         chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("PDF file (*.pdf)", "*.pdf"));
         File selected = chooser.showSaveDialog(stage);
         if (selected == null) return;
@@ -416,6 +486,15 @@ public final class MainApp extends Application {
         Path target = file;
         Task<Void> task = new Task<>() {
             @Override protected Void call() throws IOException {
+                Issue snapshot;
+                synchronized (active) {
+                    active.refresh();
+                    snapshot = active.issue();
+                    if (snapshot == null || !active.snapshot().epoch().equals(expectedEpoch)
+                            || !snapshot.id().equals(expectedIssue) || snapshot.pages().isEmpty()) {
+                        throw new IOException("The open issue changed. Review it before exporting.");
+                    }
+                }
                 new PdfExporter().export(snapshot, target);
                 return null;
             }
@@ -480,9 +559,14 @@ public final class MainApp extends Application {
     @Override public void stop() {
         stopped = true;
         if (pages != null) pages.close();
-        network.execute(() -> {
-            if (client != null) { try { client.disconnect(); } catch (Exception ignored) { } client.close(); }
-        });
-        network.shutdown();
+        IssueClient active = client;
+        network.shutdownNow();
+        if (active != null) {
+            new Thread(() -> {
+                try { active.disconnect(); }
+                catch (IOException ignored) { }
+                finally { active.close(); }
+            }, "issue-client-disconnect").start();
+        }
     }
 }
