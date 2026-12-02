@@ -40,7 +40,11 @@ To run several processes without keeping Gradle running for each one:
 ./build/install/newspaper/bin/newspaper
 ```
 
-The Windows launcher is `build\install\newspaper\bin\newspaper.bat`. An installer with a bundled Java runtime is not provided yet.
+The Windows launcher is `build\install\newspaper\bin\newspaper.bat`.
+
+Use `./gradlew packageApp` (Windows `.\gradlew.bat packageApp`) to create a self-contained application under `build/packages/app-image`. Run `Newspaper` for the desktop client or `NewspaperServer` for the server with default settings. To override server settings, pass `--server` followed by the desired options to `NewspaperServer`. The package includes its own Java runtime. Build it on the target operating system so the JavaFX libraries match.
+
+Use `./gradlew packageInstaller` on the target platform to produce an MSI on Windows or a DEB on Linux. MSI packaging requires WiX 3, and DEB packaging requires the platform's Debian packaging tools.
 
 ## Current implementation
 
@@ -51,7 +55,7 @@ The Windows launcher is `build\install\newspaper\bin\newspaper.bat`. An installe
 - **Shared editing:** JSON over HTTP, server-side permissions, object versions, article edit locks and automatic polling every 2 seconds. Each client sends individual object changes; the server returns the accepted state.
 - **Connection loss:** the client keeps its last displayed state read-only and reconnects automatically. An open article draft stays in its window. Unconfirmed changes are not replayed automatically. If the server restarted or the lock expired, copy any unsent changes you need before cancelling, then reopen the article and reapply them. Cancel discards the draft.
 - **Images:** validation, upload/download by SHA-256 hash, and deduplication on the server and in saved files. Existing images are reused without uploading them again.
-- **Recovery:** accepted changes are scheduled for recovery saving every second. The server restores `recovery.issue` on startup, including the last named file. Recovery is retained on shutdown so an unsaved issue is not discarded. A recovery write failure is shown in connected clients.
+- **Recovery:** the server checks for unsaved changes every second. If a recovery file is present at startup, the Editor can restore it or discard it before creating or opening an issue. A corrupt recovery file stays available until the Editor discards it. A successful save and a normal server shutdown clear the current issue's recovery file. Save your changes before stopping the server.
 
 The three-second synchronization and five-second recovery limits from the Vision are targets. Automated tests cover recovery timing and small shared issues; large documents, slow networks and all target desktop platforms still need performance testing.
 
@@ -63,9 +67,9 @@ The three-second synchronization and five-second recovery limits from the Vision
 4. Optionally use **Add images...** to attach PNG/JPEG files. **Add article / Apply changes** sends the article to the server. **Cancel** discards that editor's draft.
 5. Editing an existing article acquires its lock before opening the editor. Other clients see **Being edited by …**. The server refuses a competing editor with HTTP 409. Closing the editor releases the lock; a session silent for two minutes loses its locks.
 6. Connect as **Layout Designer**. Choose **Style text...** on an article to set the font weight and a size from 6 to 96 pt. This uses the same article lock as content editing. Use **Pages** to add pages, set margins and columns, save or apply templates, and place blocks. Block dimensions and positions are in millimetres from the top-left corner.
-7. As **Editor**, use **Pages** to add or edit advertisements with text, an image, or both. Use **Contents** to review article page numbers. An unplaced article appears with `-`.
+7. As **Editor**, use **Pages** to add or edit advertisements with text, an image, or both. The **Layout Designer** can place or move an existing advertisement. Use **Contents** to review article page numbers. An unplaced article appears with `-`.
 8. As **Editor**, choose **Save on server...** and enter a file name. **Open on server...** lists files in the server's `issues` folder. The server opens version 1 and 2 files and writes version 2.
-9. With at least one page, choose **Export PDF...** to save the accepted cover and pages to your computer. PDF export embeds Noto Sans for Latin, Greek and Cyrillic text. Characters missing from those fonts appear as question marks.
+9. With at least one page, choose **Export PDF...** to fetch the latest shared issue and export it to your computer. Before exporting, check the page preview for text that needs more room. Export preserves any existing PDF when content overflows or contains characters missing from the embedded Noto Sans fonts.
 
 Server saves are atomic: a failed write leaves the previous file intact. Image limits are PNG/JPEG, 20 MB and 25 megapixels per image, with 128 MB of unique image data per issue. Issue JSON is limited to 20 MB. Pending image uploads share a bounded 128 MB server cache; saving and reopening an issue clears unused uploads.
 
@@ -78,7 +82,7 @@ Server saves are atomic: a failed write leaves the previous file intact. Image l
 
 `POST /sessions` connects with a role. Subsequent requests carry the returned session id in `X-Newspaper-Session`. `GET /issue` loads the issue; `POST /changes` applies a versioned object change; `GET /changes?since=...&epoch=...` polls updates. The current implementation returns a bounded change summary and a complete metadata snapshot when the revision changed, with images fetched separately. A server epoch prevents stale commands from being accepted after a restart.
 
-`POST /locks/{articleId}` and `DELETE /locks/{articleId}` acquire and release locks. `HEAD/PUT/GET /images/{sha256}` check, upload and download images. `GET /files` lists server files; `POST /files/save` and `POST /files/open` manage them as Editor. Refusals include 403 for role permissions, 409 for conflicts or locks, and 422 for invalid input.
+`POST /locks/{articleId}` and `DELETE /locks/{articleId}` acquire and release locks. `HEAD/PUT/GET /images/{sha256}` check, upload and download images. The Editor uses `GET /files`, `POST /files/save` and `POST /files/open` to manage files and `POST /recovery` to decide whether to restore a draft. Refusals include HTTP 403 for role permissions, 409 for conflicts or locks, and 422 for invalid input. Recoverable conflicts carry a stable code such as `FILE_EXISTS` or `ARTICLE_LOCKED`.
 
 Tests cover shared cover images, styles and placements, automatic contents, role refusals, version conflicts, edit locks, recovery, archive compatibility and PDF output.
 
