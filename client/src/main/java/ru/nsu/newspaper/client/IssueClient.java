@@ -10,6 +10,7 @@ import java.net.URI;
 import java.net.http.*;
 import java.time.Duration;
 import java.util.*;
+import java.util.function.Consumer;
 
 /** Blocking transport; the desktop application runs it on its network executor. */
 public final class IssueClient implements AutoCloseable {
@@ -35,12 +36,16 @@ public final class IssueClient implements AutoCloseable {
         sessionId = result.id();
         accept(result.snapshot());
     }
-    public synchronized void poll() throws IOException {
+    public void poll() throws IOException {
+        poll(snapshot -> {});
+    }
+
+    public synchronized void poll(Consumer<Snapshot> imagesPending) throws IOException {
         if (sessionId == null || snapshot == null) { connect(); return; }
         try {
             Changes result = json("GET", "changes?since=" + snapshot.revision() + "&epoch=" + snapshot.epoch(), null, Changes.class);
             if (!snapshot.epoch().equals(result.epoch())) { connect(); return; }
-            if (result.snapshot() != null) accept(result.snapshot());
+            if (result.snapshot() != null) accept(result.snapshot(), imagesPending);
             else {
                 if (snapshot.revision() == result.revision() && snapshot.epoch().equals(result.epoch())) {
                     snapshot = new Snapshot(snapshot.epoch(), snapshot.revision(), snapshot.issue(), snapshot.versions(),
@@ -53,11 +58,17 @@ public final class IssueClient implements AutoCloseable {
             connect();
         }
     }
-    private synchronized void accept(Snapshot value) throws IOException {
+    private void accept(Snapshot value) throws IOException {
+        accept(value, snapshot -> {});
+    }
+
+    private void accept(Snapshot value, Consumer<Snapshot> imagesPending) throws IOException {
         if (snapshot != null && snapshot.epoch().equals(value.epoch()) && value.revision() < snapshot.revision()) return;
         Map<String, ImageAsset> loaded = new HashMap<>();
         if (value.issue() != null) {
-            for (String hash : value.issue().imageHashes().toList()) {
+            List<String> hashes = value.issue().imageHashes().toList();
+            if (hashes.stream().anyMatch(hash -> !images.containsKey(hash))) imagesPending.accept(value);
+            for (String hash : hashes) {
                 ImageAsset image = images.get(hash);
                 if (image == null) image = ImageAsset.fromBytes(request("GET", "images/" + hash, null, false));
                 if (!hash(image).equals(hash)) throw new IOException("Image does not match its content hash");

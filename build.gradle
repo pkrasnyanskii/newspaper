@@ -27,9 +27,14 @@ javafx {
 dependencies {
     implementation project(':client')
     implementation project(':server')
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 application { mainClass = 'ru.nsu.newspaper.Launcher' }
-tasks.named('test') { dependsOn subprojects.collect { it.tasks.named('test') } }
+tasks.named('test') {
+    useJUnitPlatform()
+    dependsOn subprojects.collect { it.tasks.named('test') }
+}
 
 interface PackageFileOperations {
     @javax.inject.Inject

@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 
 public final class PdfExporter {
     private static final float POINTS_PER_MM = 72f / 25.4f;
@@ -70,8 +71,7 @@ public final class PdfExporter {
         private final PDType0Font bold;
         private final Map<String, PDImageXObject> images = new HashMap<>();
         private final Map<GlyphKey, Glyph> glyphs = new HashMap<>();
-        private final Map<java.util.UUID, Article> articles = new HashMap<>();
-        private final Map<java.util.UUID, Advertisement> advertisements = new HashMap<>();
+        private final Map<UUID, PageElement> elements;
         private final List<String> warnings = new ArrayList<>();
 
         Renderer(PDDocument document, Issue issue, boolean subsetFonts) throws IOException {
@@ -81,8 +81,7 @@ public final class PdfExporter {
             height = points(issue.pageFormat().heightMm());
             regular = font("NotoSans-Regular.ttf", subsetFonts);
             bold = font("NotoSans-Bold.ttf", subsetFonts);
-            issue.articles().forEach(article -> articles.put(article.id(), article));
-            issue.advertisements().forEach(ad -> advertisements.put(ad.id(), ad));
+            elements = issue.pageElements();
         }
 
         void cover() throws IOException {
@@ -137,12 +136,10 @@ public final class PdfExporter {
             stream.saveGraphicsState();
             stream.addRect(left, height - top - h, w, h);
             stream.clip();
-            if (item.image() != null) {
-                picture(stream, item.image(), left, top, w, h);
-            } else if (articles.containsKey(item.elementId())) {
-                article(stream, articles.get(item.elementId()), columns, left, top, w, h, page);
-            } else {
-                advertisement(stream, advertisements.get(item.elementId()), left, top, w, h, page);
+            switch (elements.get(item.elementId())) {
+                case Article article -> article(stream, article, columns, left, top, w, h, page);
+                case Advertisement ad -> advertisement(stream, ad, left, top, w, h, page);
+                case ImageElement image -> picture(stream, image.image(), left, top, w, h);
             }
             stream.restoreGraphicsState();
         }

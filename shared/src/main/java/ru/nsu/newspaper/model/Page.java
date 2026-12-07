@@ -71,10 +71,21 @@ public record Page(UUID id, Layout layout, UUID templateId, List<Placement> plac
         }
     }
 
-    public record Placement(UUID elementId, Box box, ImageAsset image) {
+    public record Placement(UUID elementId, Box box, ImageElement standalone) {
         public Placement {
             Objects.requireNonNull(elementId);
             Objects.requireNonNull(box);
+            if (standalone != null && !elementId.equals(standalone.id())) {
+                throw new IllegalArgumentException("The standalone image id must match its placement.");
+            }
+        }
+
+        public static Placement withImage(UUID id, Box box, ImageAsset image) {
+            return new Placement(id, box, new ImageElement(id, image));
+        }
+
+        public ImageAsset image() {
+            return standalone == null ? null : standalone.image();
         }
     }
 }

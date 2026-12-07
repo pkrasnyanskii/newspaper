@@ -90,7 +90,7 @@ class CollaborationTest {
             assertEquals(editor.issue(), journalist.issue());
             assertEquals(image, editor.issue().cover().image());
             assertEquals(List.of(style), editor.issue().articles().getFirst().styledRanges());
-            assertEquals(Optional.of(1), TableOfContents.of(editor.issue()).getFirst().pageNumber());
+            assertEquals(1, editor.issue().contents().getFirst().pageNumber());
             assertEquals(advertisement, designer.issue().advertisements().getFirst().image());
             assertEquals(standalone, editor.issue().pages().getFirst().placements().get(1).image());
             assertEquals(layout, journalist.issue().templates().getFirst().layout());
@@ -128,6 +128,27 @@ class CollaborationTest {
             editor.open("campus.issue"); journalist.poll(); designer.poll();
             assertEquals(editor.issue(), designer.issue());
             assertEquals(article.id(), journalist.issue().articles().getFirst().id());
+        }
+    }
+
+    @Test void pollingDeliversUpdatedContentsBeforeLoadingAnUncachedImage() throws Exception {
+        try (var server = new HttpIssueServer(directory, "127.0.0.1", 0);
+             var editor = client(server, Role.EDITOR); var journalist = client(server, Role.JOURNALIST)) {
+            editor.create(DETAILS);
+            journalist.poll();
+            Article article = Article.create("Illustrated report", "", "Body", List.of(image()));
+            journalist.add(article);
+
+            var offered = new ArrayList<Snapshot>();
+            editor.poll(snapshot -> {
+                assertTrue(editor.issue().articles().isEmpty());
+                assertEquals(article.title(), snapshot.issue().contents().getFirst().title());
+                offered.add(snapshot);
+            });
+
+            assertEquals(1, offered.size());
+            assertEquals(offered.getFirst().revision(), editor.snapshot().revision());
+            assertEquals(List.of(article), editor.issue().articles());
         }
     }
 

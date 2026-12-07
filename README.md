@@ -75,12 +75,12 @@ Server saves are atomic: a failed write leaves the previous file intact. Image l
 
 ## Code structure and protocol
 
-- `shared`: domain models, roles and HTTP message types.
-- `server`: authoritative issue state, permissions, versions, locks, image cache, `.issue` storage and recovery; HTTP endpoints use Javalin.
-- `client`: JavaFX views and `IssueClient`; network operations and polling run outside the JavaFX thread.
-- Root application: selects client mode or `--server` mode.
+- `shared` contains the issue model, table of contents, roles and HTTP message types.
+- `server` applies changes and checks permissions, versions and locks. `IssueStorage` handles archives and recovery, and `IssueDocument` maps their JSON.
+- `client` contains the JavaFX interface, HTTP client and PDF exporter. It shows updated contents while new images download.
+- The root application starts either mode and runs client-server integration tests.
 
-`POST /sessions` connects with a role. Subsequent requests carry the returned session id in `X-Newspaper-Session`. `GET /issue` loads the issue; `POST /changes` applies a versioned object change; `GET /changes?since=...&epoch=...` polls updates. The current implementation returns a bounded change summary and a complete metadata snapshot when the revision changed, with images fetched separately. A server epoch prevents stale commands from being accepted after a restart.
+`POST /sessions` connects with a role. Later requests carry the session ID in `X-Newspaper-Session`. `GET /issue` loads the issue and `POST /changes` applies a versioned change. Clients poll `GET /changes?since=...&epoch=...` for updated metadata and fetch missing images separately. The epoch rejects commands prepared before a server restart.
 
 `POST /locks/{articleId}` and `DELETE /locks/{articleId}` acquire and release locks. `HEAD/PUT/GET /images/{sha256}` check, upload and download images. The Editor uses `GET /files`, `POST /files/save` and `POST /files/open` to manage files and `POST /recovery` to decide whether to restore a draft. Refusals include HTTP 403 for role permissions, 409 for conflicts or locks, and 422 for invalid input. Recoverable conflicts carry a stable code such as `FILE_EXISTS` or `ARTICLE_LOCKED`.
 
@@ -88,7 +88,7 @@ Tests cover shared cover images, styles and placements, automatic contents, role
 
 ## Design model
 
-`Periodical_Publishing_Software.vpp` is the Visual Paradigm project (Community Edition 18.1) with the UML diagrams for the [Vision](https://github.com/pkrasnyanskii/newspaper/wiki/Vision):
+`Periodical_Publishing_Software.vpp` is the Visual Paradigm project (Community Edition 18.1). The [Vision](https://github.com/pkrasnyanskii/newspaper/wiki/Vision) links the diagrams exported from this model:
 
 - Use Case Diagram
 - Class Diagram
@@ -96,7 +96,7 @@ Tests cover shared cover images, styles and placements, automatic contents, role
 - Deployment Diagram
 - Sequence diagrams UC-1 through UC-9
 
-The PNG exports and UI sketches are stored in the separate [wiki repository](https://github.com/pkrasnyanskii/newspaper/wiki), under `diagrams/`, and shown on the Vision page. To get them locally:
+The Visual Paradigm exports and UI sketches are in the separate [wiki repository](https://github.com/pkrasnyanskii/newspaper/wiki), under `diagrams/`. To get them locally:
 
 ```bash
 git clone https://github.com/pkrasnyanskii/newspaper.wiki.git wiki

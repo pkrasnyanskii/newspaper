@@ -7,7 +7,7 @@ import java.util.Objects;
 import java.util.UUID;
 
 public record Article(UUID id, String title, String author, String text, List<ImageAsset> images,
-                      List<StyledRange> styledRanges) {
+                      List<StyledRange> styledRanges) implements PageElement {
     public Article(UUID id, String title, String author, String text, List<ImageAsset> images) {
         this(id, title, author, text, images, List.of());
     }
