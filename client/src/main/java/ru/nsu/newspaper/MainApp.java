@@ -55,6 +55,7 @@ public final class MainApp extends Application {
     private PagesPane pages;
     private Tab articlesTab;
     private Snapshot shown;
+    private Snapshot pendingImages;
     private Issue issue;
     private UUID sessionId;
     private boolean online;
@@ -158,7 +159,7 @@ public final class MainApp extends Application {
             if (!confirmDraft()) return;
             submit(() -> { try { client.disconnect(); } catch (java.io.IOException ignored) { } return null; }, ignored -> {
                 client.close(); client = null; shown = null; issue = null; detailsDirty = false; articles = null;
-                offeredRecovery = null; coverImage.clearError();
+                offeredRecovery = null; pendingImages = null; coverImage.clearError();
                 pages.close(); pages = null;
                 connectionScreen();
             }, this::error);
@@ -232,12 +233,35 @@ public final class MainApp extends Application {
         IssueClient active = client;
         if (active == null || stopped) return;
         try {
-            active.poll(); View value = view(active);
+            active.poll(metadata -> Platform.runLater(() -> showPendingImages(active, metadata)));
+            View value = view(active);
             Platform.runLater(() -> { if (!stopped && client == active && articles != null) { online = true; render(value); } });
         } catch (Exception e) {
-            Platform.runLater(() -> { if (client == active) { online = false; refreshAccess(); } });
+            Platform.runLater(() -> {
+                if (!stopped && client == active) {
+                    online = false;
+                    pendingImages = null;
+                    if (shown != null) showContents(shown.issue());
+                    refreshAccess();
+                }
+            });
         }
     }
+
+    private void showPendingImages(IssueClient active, Snapshot metadata) {
+        if (stopped || client != active || articles == null || shown == null) return;
+        if (shown.epoch().equals(metadata.epoch()) && metadata.revision() <= shown.revision()) return;
+        pendingImages = metadata;
+        online = true;
+        showContents(metadata.issue());
+        refreshAccess();
+    }
+
+    private void showContents(IssueData data) {
+        contents.getItems().setAll(data == null ? List.of() : data.contents().stream()
+                .map(entry -> (entry.pageNumber() == null ? "-" : entry.pageNumber()) + "    " + entry.title()).toList());
+    }
+
     private <T> void submit(IO<T> operation, Consumer<T> success, Consumer<Exception> failure) {
         if (busy || client == null) return;
         busy = true; refreshAccess();
@@ -262,6 +286,11 @@ public final class MainApp extends Application {
     private void render(View value) {
         if (value.snapshot() == null || articles == null) return;
         if (shown != null && shown.epoch().equals(value.snapshot().epoch()) && value.snapshot().revision() < shown.revision()) return;
+        if (pendingImages != null) {
+            if (pendingImages.epoch().equals(value.snapshot().epoch())
+                    && value.snapshot().revision() < pendingImages.revision()) return;
+            pendingImages = null;
+        }
         boolean replaced = shown == null || !shown.epoch().equals(value.snapshot().epoch())
                 || !Objects.equals(issue == null ? null : issue.id(), value.issue() == null ? null : value.issue().id());
         boolean contentChanged = shown == null || shown.revision() != value.snapshot().revision() || replaced;
@@ -273,8 +302,7 @@ public final class MainApp extends Application {
         if (contentChanged) {
             articles.setIssue(issue);
             pages.setIssue(issue);
-            contents.getItems().setAll(issue == null ? List.of() : shown.issue().contents().stream()
-                    .map(entry -> (entry.pageNumber() == null ? "-" : entry.pageNumber()) + "    " + entry.title()).toList());
+            showContents(shown.issue());
         }
         articlesTab.setText("Articles (" + (issue == null ? 0 : issue.articles().size()) + ")");
         refreshAccess();
@@ -298,25 +326,27 @@ public final class MainApp extends Application {
         if (client == null || articles == null || shown == null) return;
         boolean pendingRecovery = shown.recovery() != null;
         boolean isEditor = client.role() == Role.EDITOR;
-        boolean editDetails = online && !busy && isEditor && !pendingRecovery;
+        boolean canWrite = online && !busy && pendingImages == null;
+        boolean editDetails = canWrite && isEditor && !pendingRecovery;
         for (var control : new Control[]{title, number, date, format}) control.setDisable(!editDetails);
         coverImage.setDisable(!editDetails);
         create.setDisable(!editDetails || coverImage.invalidProperty().get()); open.setDisable(!editDetails);
         save.setDisable(!editDetails || issue == null || detailsDirty);
         recover.setVisible(isEditor && pendingRecovery);
-        recover.setDisable(!online || busy);
+        recover.setDisable(!canWrite);
         export.setDisable(!editDetails || issue == null || issue.pages().isEmpty() || exporting);
         discard.setDisable(!detailsDirty || busy);
-        disconnect.setDisable(busy);
+        disconnect.setDisable(busy || pendingImages != null);
         boolean conflict = detailsDirty && (!Objects.equals(detailsEpoch, shown.epoch())
                 || !Objects.equals(detailsIssue, issue == null ? null : issue.id())
                 || issue != null && detailsVersion != shown.version(issue.id()));
         apply.setDisable(!editDetails || issue == null || !detailsDirty || conflict || coverImage.invalidProperty().get());
         draftStatus.setText(conflict ? "Issue details changed on the server. Discard this draft to reload them."
                 : detailsDirty ? "Details are a local draft. Apply them before saving the issue." : "");
-        articles.setAccess(client.role(), online && !busy, sessionId, shown.locks());
-        pages.setAccess(client.role(), online && !busy);
-        String connection = online ? (busy ? "Working..." : "Connected") : "Connection lost · Read-only · Reconnecting...";
+        articles.setAccess(client.role(), canWrite, sessionId, shown.locks());
+        pages.setAccess(client.role(), canWrite);
+        String connection = online ? (pendingImages != null ? "New changes received · Downloading images"
+                : busy ? "Working..." : "Connected") : "Connection lost · Read-only · Reconnecting...";
         status.setText(connection + " · " + client.role() + " · " + (pendingRecovery ? "Awaiting Editor's recovery decision"
                 : issue == null ? "No issue is open"
                 : Objects.toString(shown.currentFile(), "Untitled issue") + (shown.unsaved() ? " · Changes pending file save" : " · Saved"))
@@ -326,11 +356,12 @@ public final class MainApp extends Application {
             boolean sameIssue = issue != null && Objects.equals(editingIssue, issue.id()) && editingEpoch.equals(shown.epoch());
             boolean ownsLock = editingId == null || shown.locks().stream().anyMatch(lock ->
                     lock.articleId().equals(editingId) && lock.sessionId().equals(sessionId)) && shown.version(editingId) == editingVersion;
-            boolean allowed = online && !busy && sameIssue && ownsLock;
+            boolean allowed = canWrite && sameIssue && ownsLock;
             stylingWritable.set(allowed);
             if (editor != null) {
                 editor.setPending(busy);
                 editor.setWritable(allowed, allowed ? "" : !online ? "Connection lost. Your draft stays here; editing is paused."
+                        : pendingImages != null ? "Downloading images. Your draft stays here."
                         : busy ? "Sending..." : "The issue or edit lock changed. Copy any text you need, then cancel and reopen the article. This draft has not been sent.");
             }
         }

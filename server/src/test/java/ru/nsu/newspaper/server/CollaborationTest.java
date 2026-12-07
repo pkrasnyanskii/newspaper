@@ -90,7 +90,7 @@ class CollaborationTest {
             assertEquals(editor.issue(), journalist.issue());
             assertEquals(image, editor.issue().cover().image());
             assertEquals(List.of(style), editor.issue().articles().getFirst().styledRanges());
-            assertEquals(Optional.of(1), TableOfContents.of(editor.issue()).getFirst().pageNumber());
+            assertEquals(1, editor.issue().contents().getFirst().pageNumber());
             assertEquals(advertisement, designer.issue().advertisements().getFirst().image());
             assertEquals(standalone, editor.issue().pages().getFirst().placements().get(1).image());
             assertEquals(layout, journalist.issue().templates().getFirst().layout());

@@ -1,10 +1,6 @@
-package ru.nsu.newspaper.server;
+package ru.nsu.newspaper.model;
 
 import org.junit.jupiter.api.Test;
-import ru.nsu.newspaper.model.Article;
-import ru.nsu.newspaper.model.Issue;
-import ru.nsu.newspaper.model.Page;
-import ru.nsu.newspaper.model.PageFormat;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -14,6 +10,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -38,9 +35,9 @@ class TableOfContentsTest {
 
         assertEquals(2, toc.size());
         assertEquals("First article", toc.get(0).title());
-        assertTrue(toc.get(0).pageNumber().isEmpty());
+        assertNull(toc.get(0).pageNumber());
         assertEquals("Second article", toc.get(1).title());
-        assertTrue(toc.get(1).pageNumber().isEmpty());
+        assertNull(toc.get(1).pageNumber());
     }
 
     @Test
@@ -91,6 +88,6 @@ class TableOfContentsTest {
         List<TocEntry> toc = assertTimeout(Duration.ofSeconds(1), () ->
                 TableOfContents.of(issue.place(pages.getLast().id(), articles.getFirst().id(), target)));
         assertEquals(160, toc.size());
-        assertEquals(40, toc.getFirst().pageNumber().orElseThrow());
+        assertEquals(40, toc.getFirst().pageNumber());
     }
 }

@@ -159,12 +159,7 @@ public record Issue(UUID id, int issueNumber, LocalDate publicationDate, PageFor
     }
 
     public List<TocEntry> contents() {
-        var numbers = new HashMap<UUID, Integer>();
-        for (int i = 0; i < pages.size(); i++) {
-            for (Page.Placement placement : pages.get(i).placements()) numbers.put(placement.elementId(), i + 1);
-        }
-        return articles.stream().map(article ->
-                new TocEntry(article.id(), article.title(), numbers.get(article.id()))).toList();
+        return TableOfContents.of(this);
     }
 
     public Map<UUID, PageElement> pageElements() {
@@ -184,8 +179,6 @@ public record Issue(UUID id, int issueNumber, LocalDate publicationDate, PageFor
         String extra = page.layout().headerFooterText();
         return "Issue " + issueNumber + " · " + publicationDate + (extra.isBlank() ? "" : " · " + extra);
     }
-
-    public record TocEntry(UUID articleId, String title, Integer pageNumber) {}
 
     public Stream<ImageAsset> imageAssets() {
         return Stream.of(Stream.of(cover.image()), articles.stream().flatMap(article -> article.images().stream()),

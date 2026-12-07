@@ -62,7 +62,7 @@ public final class Protocol {
     public record PageSnapshot(UUID id, Page.Layout layout, UUID templateId, List<BlockSnapshot> blocks) {}
 
     public record IssueData(UUID id, Details details, List<ArticleData> articles, List<AdSnapshot> advertisements,
-                            List<PageSnapshot> pages, List<PageTemplate> templates, List<Issue.TocEntry> contents) {
+                            List<PageSnapshot> pages, List<PageTemplate> templates, List<TocEntry> contents) {
         public static IssueData from(Issue issue) {
             if (issue == null) return null;
             return new IssueData(issue.id(), Details.from(issue), issue.articles().stream().map(ArticleData::from).toList(),
