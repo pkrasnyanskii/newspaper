@@ -131,6 +131,27 @@ class CollaborationTest {
         }
     }
 
+    @Test void pollingDeliversUpdatedContentsBeforeLoadingAnUncachedImage() throws Exception {
+        try (var server = new HttpIssueServer(directory, "127.0.0.1", 0);
+             var editor = client(server, Role.EDITOR); var journalist = client(server, Role.JOURNALIST)) {
+            editor.create(DETAILS);
+            journalist.poll();
+            Article article = Article.create("Illustrated report", "", "Body", List.of(image()));
+            journalist.add(article);
+
+            var offered = new ArrayList<Snapshot>();
+            editor.poll(snapshot -> {
+                assertTrue(editor.issue().articles().isEmpty());
+                assertEquals(article.title(), snapshot.issue().contents().getFirst().title());
+                offered.add(snapshot);
+            });
+
+            assertEquals(1, offered.size());
+            assertEquals(offered.getFirst().revision(), editor.snapshot().revision());
+            assertEquals(List.of(article), editor.issue().articles());
+        }
+    }
+
     @Test void serverChecksPermissionsEvenWhenClientBypassesUi() throws Exception {
         try (var server = new HttpIssueServer(directory, "127.0.0.1", 0);
              var editor = client(server, Role.EDITOR); var journalist = client(server, Role.JOURNALIST);
