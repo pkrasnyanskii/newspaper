@@ -196,16 +196,19 @@ public final class PagesPane extends ScrollPane implements AutoCloseable {
         Page.Box bounds = page.printableArea(issue.pageFormat());
         pageInfo.setText(issue.pageHeader(page) + " · " + page.layout().columns() + " column(s) · "
                 + bounds.width() + " × " + bounds.height() + " mm printable area");
+        var elements = issue.pageElements();
         blocks.getItems().setAll(page.placements().stream().map(item ->
-                new Choice<>(blockName(item) + " · " + item.box().x() + ", " + item.box().y() + " mm", item)).toList());
+                new Choice<>(blockName(elements.get(item.elementId())) + " · " + item.box().x() + ", "
+                        + item.box().y() + " mm", item)).toList());
         preview.show(issue, issue.pages().indexOf(page));
     }
 
-    private String blockName(Page.Placement item) {
-        if (item.image() != null) return "Standalone image";
-        return issue.articles().stream().filter(article -> article.id().equals(item.elementId())).findFirst()
-                .map(Article::title).orElseGet(() -> issue.advertisements().stream()
-                        .filter(ad -> ad.id().equals(item.elementId())).findFirst().map(PagesPane::adName).orElseThrow());
+    private static String blockName(PageElement element) {
+        return switch (element) {
+            case Article article -> article.title();
+            case Advertisement ad -> adName(ad);
+            case ImageElement image -> "Standalone image";
+        };
     }
 
     private static String adName(Advertisement ad) {

@@ -2,7 +2,7 @@ package ru.nsu.newspaper.server;
 
 import ru.nsu.newspaper.model.*;
 import ru.nsu.newspaper.protocol.Role;
-import ru.nsu.newspaper.storage.*;
+import ru.nsu.newspaper.storage.IssueStorage;
 import static ru.nsu.newspaper.protocol.Protocol.*;
 
 import java.io.IOException;
@@ -24,7 +24,6 @@ public final class IssueServer implements AutoCloseable {
     private final Path folder;
     private final Path recoveryFile;
     private final IssueStorage storage = new IssueStorage();
-    private final RecoveryStorage recovery = new RecoveryStorage();
     private final Map<UUID, Connected> sessions = new HashMap<>();
     private final Map<UUID, EditLock> locks = new HashMap<>();
     private final Map<String, ImageAsset> images = new HashMap<>();
@@ -41,7 +40,7 @@ public final class IssueServer implements AutoCloseable {
     private boolean unsaved;
     private boolean recoveryPending;
     private RecoveryOffer recoveryOffer;
-    private RecoveryStorage.Restored recoveryCandidate;
+    private IssueStorage.RecoveryArchive recoveryCandidate;
     private String recoveryError;
     private String currentFile;
     private Issue snapshotSource;
@@ -67,7 +66,7 @@ public final class IssueServer implements AutoCloseable {
         ownerLock = lock;
         if (Files.exists(recoveryFile)) {
             try {
-                var candidate = recovery.restore(recoveryFile);
+                var candidate = storage.openRecovery(recoveryFile);
                 if (candidate.currentFile() != null) file(candidate.currentFile());
                 recoveryCandidate = candidate;
                 recoveryOffer = new RecoveryOffer(candidate.currentFile());
@@ -425,7 +424,7 @@ public final class IssueServer implements AutoCloseable {
     synchronized void flushRecovery() {
         if (!recoveryPending || issue == null) return;
         try {
-            if (unsaved) recovery.save(issue, recoveryFile, currentFile);
+            if (unsaved) storage.saveRecovery(issue, recoveryFile, currentFile);
             else Files.deleteIfExists(recoveryFile);
             recoveryPending = false; recoveryError = null;
         } catch (IOException e) {

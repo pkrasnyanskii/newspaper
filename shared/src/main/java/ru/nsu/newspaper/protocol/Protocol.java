@@ -78,8 +78,10 @@ public final class Protocol {
                     articles.stream().map(a -> a.toArticle(resolve)).toList(),
                     advertisements.stream().map(ad -> new Advertisement(ad.id(), ad.text(), optional.apply(ad.image()))).toList(),
                     pages.stream().map(page -> new Page(page.id(), page.layout(), page.templateId(),
-                            page.blocks().stream().map(block -> new Page.Placement(block.id(), block.box(),
-                                    optional.apply(block.image()))).toList())).toList(), templates);
+                            page.blocks().stream().map(block -> block.image() == null
+                                    ? new Page.Placement(block.id(), block.box(), null)
+                                    : Page.Placement.withImage(block.id(), block.box(), optional.apply(block.image())))
+                                    .toList())).toList(), templates);
         }
 
         public Stream<String> imageHashes() {

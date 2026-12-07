@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -49,7 +50,7 @@ public record Issue(UUID id, int issueNumber, LocalDate publicationDate, PageFor
             page.printableArea(pageFormat);
             for (Page.Placement placement : page.placements()) {
                 addUnique(placed, placement.elementId());
-                if (placement.image() != null) {
+                if (placement.standalone() != null) {
                     addUnique(ids, placement.elementId());
                 } else if (!elements.contains(placement.elementId())) {
                     throw new IllegalArgumentException("Page refers to an unknown element.");
@@ -135,7 +136,7 @@ public record Issue(UUID id, int issueNumber, LocalDate publicationDate, PageFor
     }
 
     public Issue putImage(UUID pageId, UUID imageId, Page.Box box, ImageAsset image) {
-        return place(pageId, new Page.Placement(imageId, box, Objects.requireNonNull(image)), advertisements);
+        return place(pageId, Page.Placement.withImage(imageId, box, image), advertisements);
     }
 
     public Issue unplace(UUID elementId) {
@@ -164,6 +165,19 @@ public record Issue(UUID id, int issueNumber, LocalDate publicationDate, PageFor
         }
         return articles.stream().map(article ->
                 new TocEntry(article.id(), article.title(), numbers.get(article.id()))).toList();
+    }
+
+    public Map<UUID, PageElement> pageElements() {
+        Map<UUID, PageElement> elements = new HashMap<>();
+        articles.forEach(article -> elements.put(article.id(), article));
+        advertisements.forEach(ad -> elements.put(ad.id(), ad));
+        for (Page page : pages) {
+            for (Page.Placement placement : page.placements()) {
+                ImageElement image = placement.standalone();
+                if (image != null) elements.put(image.id(), image);
+            }
+        }
+        return Map.copyOf(elements);
     }
 
     public String pageHeader(Page page) {

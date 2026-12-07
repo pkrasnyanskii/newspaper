@@ -48,6 +48,27 @@ class IssueStorageTest {
     }
 
     @Test
+    void invalidRecoveryMetadataDoesNotInvalidateTheIssueDocument() throws IOException {
+        Issue issue = Issue.create(2, LocalDate.of(2026, 11, 11), PageFormat.A4, "Existing issue");
+        Path saved = folder.resolve("saved.issue");
+        storage.save(issue, saved);
+        byte[] document;
+        try (ZipFile zip = new ZipFile(saved.toFile()); var input = zip.getInputStream(zip.getEntry("issue.json"))) {
+            document = input.readAllBytes();
+        }
+        Path recovery = folder.resolve("recovery.issue");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(recovery))) {
+            zip.putNextEntry(new ZipEntry("issue.json"));
+            zip.write(document);
+            zip.putNextEntry(new ZipEntry("recovery.json"));
+            zip.write("true".getBytes(StandardCharsets.UTF_8));
+        }
+
+        assertEquals(issue, storage.open(recovery));
+        assertThrows(IOException.class, () -> storage.openRecovery(recovery));
+    }
+
+    @Test
     void opensAVersionOneArchiveFromThePrototype() throws IOException {
         Path file = folder.resolve("prototype.issue");
         String json = """
