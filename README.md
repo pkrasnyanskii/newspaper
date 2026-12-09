@@ -85,19 +85,3 @@ Server saves are atomic: a failed write leaves the previous file intact. Image l
 `POST /locks/{articleId}` and `DELETE /locks/{articleId}` acquire and release locks. `HEAD/PUT/GET /images/{sha256}` check, upload and download images. The Editor uses `GET /files`, `POST /files/save` and `POST /files/open` to manage files and `POST /recovery` to decide whether to restore a draft. Refusals include HTTP 403 for role permissions, 409 for conflicts or locks, and 422 for invalid input. Recoverable conflicts carry a stable code such as `FILE_EXISTS` or `ARTICLE_LOCKED`.
 
 Tests cover shared cover images, styles and placements, automatic contents, role refusals, version conflicts, edit locks, recovery, archive compatibility and PDF output.
-
-## Design model
-
-`Periodical_Publishing_Software.vpp` is the Visual Paradigm project (Community Edition 18.1). The [Vision](https://github.com/pkrasnyanskii/newspaper/wiki/Vision) links the diagrams exported from this model:
-
-- Use Case Diagram
-- Class Diagram
-- Data Storage Model
-- Deployment Diagram
-- Sequence diagrams UC-1 through UC-9
-
-The Visual Paradigm exports and UI sketches are in the separate [wiki repository](https://github.com/pkrasnyanskii/newspaper/wiki), under `diagrams/`. To get them locally:
-
-```bash
-git clone https://github.com/pkrasnyanskii/newspaper.wiki.git wiki
-```
