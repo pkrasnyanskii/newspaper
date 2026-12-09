@@ -32,32 +32,11 @@ Optional server settings:
 
 The default data directory is `~/.local/share/periodical-publishing` on Linux and `%LOCALAPPDATA%\PeriodicalPublishing` on Windows. Named issue files are stored in its `issues` subdirectory. Only one server can use a data directory at a time.
 
-To run several processes without keeping Gradle running for each one:
-
-```bash
-./gradlew installDist
-./build/install/newspaper/bin/newspaper --server
-./build/install/newspaper/bin/newspaper
-```
-
 The Windows launcher is `build\install\newspaper\bin\newspaper.bat`.
 
 Use `./gradlew packageApp` (Windows `.\gradlew.bat packageApp`) to create a self-contained application under `build/packages/app-image`. Run `Newspaper` for the desktop client or `NewspaperServer` for the server with default settings. To override server settings, pass `--server` followed by the desired options to `NewspaperServer`. The package includes its own Java runtime. Build it on the target operating system so the JavaFX libraries match.
 
 Use `./gradlew packageInstaller` on the target platform to produce an MSI on Windows or a DEB on Linux. MSI packaging requires WiX 3, and DEB packaging requires the platform's Debian packaging tools.
-
-## Current implementation
-
-- **Editor:** create a shared issue, edit its metadata and cover image, manage advertisements, manage server-side `.issue` files and export PDF locally.
-- **Journalist:** create, edit and delete articles with titles, authors, plain text and embedded PNG/JPEG images.
-- **Layout Designer:** apply font size and weight to selected article text, add and remove pages, set columns and margins, reuse templates and place blocks.
-- **Contents and preview:** every role can read the automatically numbered table of contents and see the same page layout used for export.
-- **Shared editing:** JSON over HTTP, server-side permissions, object versions, article edit locks and automatic polling every 2 seconds. Each client sends individual object changes; the server returns the accepted state.
-- **Connection loss:** the client keeps its last displayed state read-only and reconnects automatically. An open article draft stays in its window. Unconfirmed changes are not replayed automatically. If the server restarted or the lock expired, copy any unsent changes you need before cancelling, then reopen the article and reapply them. Cancel discards the draft.
-- **Images:** validation, upload/download by SHA-256 hash, and deduplication on the server and in saved files. Existing images are reused without uploading them again.
-- **Recovery:** the server checks for unsaved changes every second. If a recovery file is present at startup, the Editor can restore it or discard it before creating or opening an issue. A corrupt recovery file stays available until the Editor discards it. A successful save and a normal server shutdown clear the current issue's recovery file. Save your changes before stopping the server.
-
-The three-second synchronization and five-second recovery limits from the Vision are targets. Automated tests cover recovery timing and small shared issues; large documents, slow networks and all target desktop platforms still need performance testing.
 
 ## Using the application
 
@@ -83,5 +62,3 @@ Server saves are atomic: a failed write leaves the previous file intact. Image l
 `POST /sessions` connects with a role. Later requests carry the session ID in `X-Newspaper-Session`. `GET /issue` loads the issue and `POST /changes` applies a versioned change. Clients poll `GET /changes?since=...&epoch=...` for updated metadata and fetch missing images separately. The epoch rejects commands prepared before a server restart.
 
 `POST /locks/{articleId}` and `DELETE /locks/{articleId}` acquire and release locks. `HEAD/PUT/GET /images/{sha256}` check, upload and download images. The Editor uses `GET /files`, `POST /files/save` and `POST /files/open` to manage files and `POST /recovery` to decide whether to restore a draft. Refusals include HTTP 403 for role permissions, 409 for conflicts or locks, and 422 for invalid input. Recoverable conflicts carry a stable code such as `FILE_EXISTS` or `ARTICLE_LOCKED`.
-
-Tests cover shared cover images, styles and placements, automatic contents, role refusals, version conflicts, edit locks, recovery, archive compatibility and PDF output.
