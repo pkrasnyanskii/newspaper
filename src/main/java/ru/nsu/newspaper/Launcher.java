@@ -7,7 +7,7 @@ import java.util.Arrays;
 
 public final class Launcher {
     public static void main(String[] args) throws Exception {
-        if (Arrays.asList(args).contains("--server")) {
+        if (Boolean.getBoolean("newspaper.server") || Arrays.asList(args).contains("--server")) {
             Path folder = Path.of(option(args, "--data-dir", defaultDataDirectory()));
             int port = Integer.parseInt(option(args, "--port", "7070"));
             var server = new HttpIssueServer(folder, option(args, "--host", "0.0.0.0"), port);
