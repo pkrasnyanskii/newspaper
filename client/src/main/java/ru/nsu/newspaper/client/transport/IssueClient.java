@@ -1,4 +1,4 @@
-package ru.nsu.newspaper.client;
+package ru.nsu.newspaper.client.transport;
 
 import ru.nsu.newspaper.model.*;
 import ru.nsu.newspaper.protocol.Role;

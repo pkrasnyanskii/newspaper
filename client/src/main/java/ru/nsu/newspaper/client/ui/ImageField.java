@@ -1,4 +1,4 @@
-package ru.nsu.newspaper.ui;
+package ru.nsu.newspaper.client.ui;
 
 import javafx.scene.control.Button;
 import javafx.beans.binding.BooleanBinding;

@@ -1,4 +1,4 @@
-package ru.nsu.newspaper.export;
+package ru.nsu.newspaper.client.export;
 
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;

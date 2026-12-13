@@ -3,14 +3,20 @@ package ru.nsu.newspaper.model;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.stream.Stream;
 
-public record Page(UUID id, Layout layout, UUID templateId, List<Placement> placements) {
+public record Page(UUID id, Layout layout, UUID templateId, List<Placement> placements) implements ImageSource {
     public static final Layout DEFAULT_LAYOUT = new Layout(1, new Margins(20, 15, 20, 15), "");
 
     public Page {
         Objects.requireNonNull(id);
         Objects.requireNonNull(layout);
         placements = List.copyOf(placements);
+    }
+
+    @Override
+    public Stream<ImageAsset> imageAssets() {
+        return placements.stream().flatMap(ImageSource::imageAssets);
     }
 
     public Box printableArea(PageFormat format) {
@@ -71,7 +77,7 @@ public record Page(UUID id, Layout layout, UUID templateId, List<Placement> plac
         }
     }
 
-    public record Placement(UUID elementId, Box box, ImageElement standalone) {
+    public record Placement(UUID elementId, Box box, ImageElement standalone) implements ImageSource {
         public Placement {
             Objects.requireNonNull(elementId);
             Objects.requireNonNull(box);
@@ -86,6 +92,11 @@ public record Page(UUID id, Layout layout, UUID templateId, List<Placement> plac
 
         public ImageAsset image() {
             return standalone == null ? null : standalone.image();
+        }
+
+        @Override
+        public Stream<ImageAsset> imageAssets() {
+            return standalone == null ? Stream.empty() : standalone.imageAssets();
         }
     }
 }

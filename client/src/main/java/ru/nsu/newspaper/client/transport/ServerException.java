@@ -1,4 +1,4 @@
-package ru.nsu.newspaper.client;
+package ru.nsu.newspaper.client.transport;
 
 import java.io.IOException;
 import ru.nsu.newspaper.protocol.Protocol.FailureCode;

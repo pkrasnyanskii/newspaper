@@ -1,4 +1,4 @@
-package ru.nsu.newspaper.storage;
+package ru.nsu.newspaper.server.storage;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;

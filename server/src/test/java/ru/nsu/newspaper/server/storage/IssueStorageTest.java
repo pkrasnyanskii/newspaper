@@ -1,4 +1,4 @@
-package ru.nsu.newspaper.storage;
+package ru.nsu.newspaper.server.storage;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;

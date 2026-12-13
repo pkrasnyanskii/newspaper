@@ -1,4 +1,4 @@
-package ru.nsu.newspaper;
+package ru.nsu.newspaper.client.ui;
 
 import javafx.application.Application;
 import javafx.application.Platform;
@@ -13,11 +13,11 @@ import javafx.scene.input.KeyCombination;
 import javafx.scene.layout.*;
 import javafx.stage.Stage;
 import javafx.stage.FileChooser;
-import ru.nsu.newspaper.client.*;
-import ru.nsu.newspaper.export.PdfExporter;
+import ru.nsu.newspaper.client.export.PdfExporter;
+import ru.nsu.newspaper.client.transport.IssueClient;
+import ru.nsu.newspaper.client.transport.ServerException;
 import ru.nsu.newspaper.model.*;
 import ru.nsu.newspaper.protocol.Role;
-import ru.nsu.newspaper.ui.*;
 import static ru.nsu.newspaper.protocol.Protocol.*;
 
 import java.io.File;
@@ -193,7 +193,8 @@ public final class MainApp extends Application {
 
     private void scene(javafx.scene.Parent root, double width, double height) {
         Scene scene = new Scene(root, width, height);
-        scene.getStylesheets().add(Objects.requireNonNull(MainApp.class.getResource("app.css")).toExternalForm());
+        scene.getStylesheets().add(Objects.requireNonNull(
+                MainApp.class.getResource("/ru/nsu/newspaper/app.css")).toExternalForm());
         stage.setScene(scene);
     }
     private ScrollPane issueDetails() {

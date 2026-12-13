@@ -1,4 +1,4 @@
-package ru.nsu.newspaper;
+package ru.nsu.newspaper.client.ui;
 
 import javafx.application.Application;
 

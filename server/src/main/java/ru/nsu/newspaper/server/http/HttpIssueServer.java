@@ -1,8 +1,10 @@
-package ru.nsu.newspaper.server;
+package ru.nsu.newspaper.server.http;
 
 import io.javalin.Javalin;
 import io.javalin.http.Context;
 import ru.nsu.newspaper.protocol.Protocol;
+import ru.nsu.newspaper.server.ApiException;
+import ru.nsu.newspaper.server.IssueServer;
 import static ru.nsu.newspaper.protocol.Protocol.*;
 
 import java.io.IOException;
@@ -17,7 +19,7 @@ public final class HttpIssueServer implements AutoCloseable {
         server = new IssueServer(folder);
         http = Javalin.create(config -> {
             config.http.maxRequestSize = MAX_JSON_BYTES + 1024L;
-            config.routes.exception(ApiException.class, (e, ctx) -> failure(ctx, e.status, e.getMessage(), e.code));
+            config.routes.exception(ApiException.class, (e, ctx) -> failure(ctx, e.status(), e.getMessage(), e.code()));
             config.routes.exception(IllegalArgumentException.class, (e, ctx) -> failure(ctx, 422, e.getMessage()));
             config.routes.exception(java.time.DateTimeException.class, (e, ctx) -> failure(ctx, 422, "Invalid publication date"));
             config.routes.exception(NullPointerException.class, (e, ctx) -> failure(ctx, 422, "Missing required data"));
