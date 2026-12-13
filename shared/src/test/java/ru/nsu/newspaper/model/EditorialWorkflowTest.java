@@ -2,6 +2,10 @@ package ru.nsu.newspaper.model;
 
 import org.junit.jupiter.api.Test;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
@@ -66,6 +70,41 @@ class EditorialWorkflowTest {
         Issue deleted = updated.removeAdvertisement(ad.id());
         assertTrue(deleted.advertisements().isEmpty());
         assertTrue(deleted.pages().getFirst().placements().isEmpty());
+    }
+
+    @Test
+    void removingAPageRemovesItsImageAndKeepsTheContentItReferenced() throws IOException {
+        ImageAsset articleImage = image(0x225588);
+        ImageAsset standalone = image(0x883322);
+        Article illustrated = article.withContent(article.title(), article.author(), article.text(), List.of(articleImage));
+        var ad = new Advertisement(UUID.randomUUID(), "Subscribe", null);
+        Issue withPage = initial.addArticle(illustrated).addPage();
+        UUID pageId = withPage.pages().getFirst().id();
+        Issue laidOut = withPage.place(pageId, illustrated.id(), box)
+                .putImage(pageId, UUID.randomUUID(), new Page.Box(20, 100, 80, 50), standalone)
+                .putAdvertisement(ad, pageId, new Page.Box(110, 30, 70, 50))
+                .saveTemplate(pageId, "Reusable");
+        var template = laidOut.templates().getFirst();
+        laidOut = laidOut.applyTemplate(pageId, template.id());
+
+        ImageSource page = laidOut.pages().getFirst();
+        assertEquals(List.of(standalone), page.imageAssets().toList());
+        assertEquals(List.of(articleImage, standalone), laidOut.imageAssets().toList());
+
+        Issue withoutPage = laidOut.removePage(pageId);
+        assertEquals(List.of(illustrated), withoutPage.articles());
+        assertEquals(List.of(ad), withoutPage.advertisements());
+        assertEquals(List.of(template), withoutPage.templates());
+        assertEquals(List.of(articleImage), withoutPage.imageAssets().toList());
+        assertNull(withoutPage.contents().getFirst().pageNumber());
+    }
+
+    private static ImageAsset image(int rgb) throws IOException {
+        var bitmap = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB);
+        bitmap.setRGB(0, 0, rgb);
+        var bytes = new ByteArrayOutputStream();
+        ImageIO.write(bitmap, "png", bytes);
+        return ImageAsset.fromBytes(bytes.toByteArray());
     }
 
     @Test

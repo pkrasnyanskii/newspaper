@@ -5,9 +5,15 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 public record Article(UUID id, String title, String author, String text, List<ImageAsset> images,
                       List<StyledRange> styledRanges) implements PageElement {
+    @Override
+    public Stream<ImageAsset> imageAssets() {
+        return images.stream();
+    }
+
     public Article(UUID id, String title, String author, String text, List<ImageAsset> images) {
         this(id, title, author, text, images, List.of());
     }

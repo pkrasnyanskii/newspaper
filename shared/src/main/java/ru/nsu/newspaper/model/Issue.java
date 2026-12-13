@@ -12,7 +12,7 @@ import java.util.stream.Stream;
 
 public record Issue(UUID id, int issueNumber, LocalDate publicationDate, PageFormat pageFormat,
                     Cover cover, List<Article> articles, List<Advertisement> advertisements,
-                    List<Page> pages, List<PageTemplate> templates) {
+                    List<Page> pages, List<PageTemplate> templates) implements ImageSource {
     public Issue(UUID id, int issueNumber, LocalDate publicationDate, PageFormat pageFormat,
                  Cover cover, List<Article> articles) {
         this(id, issueNumber, publicationDate, pageFormat, cover, articles, List.of(), List.of(), List.of());
@@ -180,11 +180,12 @@ public record Issue(UUID id, int issueNumber, LocalDate publicationDate, PageFor
         return "Issue " + issueNumber + " · " + publicationDate + (extra.isBlank() ? "" : " · " + extra);
     }
 
+    @Override
     public Stream<ImageAsset> imageAssets() {
-        return Stream.of(Stream.of(cover.image()), articles.stream().flatMap(article -> article.images().stream()),
-                        advertisements.stream().map(Advertisement::image),
-                        pages.stream().flatMap(page -> page.placements().stream()).map(Page.Placement::image))
-                .flatMap(stream -> stream).filter(Objects::nonNull);
+        return Stream.of(cover.imageAssets(),
+                articles.stream().flatMap(ImageSource::imageAssets),
+                advertisements.stream().flatMap(ImageSource::imageAssets),
+                pages.stream().flatMap(ImageSource::imageAssets)).flatMap(images -> images);
     }
 
     private Issue place(UUID pageId, Page.Placement placement, List<Advertisement> ads) {
