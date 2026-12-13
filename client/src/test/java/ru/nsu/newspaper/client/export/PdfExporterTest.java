@@ -1,4 +1,4 @@
-package ru.nsu.newspaper.export;
+package ru.nsu.newspaper.client.export;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.rendering.PDFRenderer;

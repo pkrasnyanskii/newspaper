@@ -1,6 +1,7 @@
 package ru.nsu.newspaper;
 
-import ru.nsu.newspaper.server.HttpIssueServer;
+import ru.nsu.newspaper.client.ui.ClientLauncher;
+import ru.nsu.newspaper.server.http.HttpIssueServer;
 import java.nio.file.Path;
 import java.util.Arrays;
 

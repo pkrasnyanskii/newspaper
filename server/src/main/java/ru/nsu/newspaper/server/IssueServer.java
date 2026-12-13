@@ -2,7 +2,7 @@ package ru.nsu.newspaper.server;
 
 import ru.nsu.newspaper.model.*;
 import ru.nsu.newspaper.protocol.Role;
-import ru.nsu.newspaper.storage.IssueStorage;
+import ru.nsu.newspaper.server.storage.IssueStorage;
 import static ru.nsu.newspaper.protocol.Protocol.*;
 
 import java.io.IOException;

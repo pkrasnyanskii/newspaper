@@ -2,11 +2,13 @@ package ru.nsu.newspaper.server;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import ru.nsu.newspaper.client.*;
-import ru.nsu.newspaper.export.PdfExporter;
+import ru.nsu.newspaper.client.export.PdfExporter;
+import ru.nsu.newspaper.client.transport.IssueClient;
+import ru.nsu.newspaper.client.transport.ServerException;
 import ru.nsu.newspaper.model.*;
 import ru.nsu.newspaper.protocol.Role;
-import ru.nsu.newspaper.storage.IssueStorage;
+import ru.nsu.newspaper.server.http.HttpIssueServer;
+import ru.nsu.newspaper.server.storage.IssueStorage;
 import static ru.nsu.newspaper.protocol.Protocol.*;
 import static org.junit.jupiter.api.Assertions.*;
 

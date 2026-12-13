@@ -1,4 +1,4 @@
-package ru.nsu.newspaper.storage;
+package ru.nsu.newspaper.server.storage;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.core.JsonFactory;

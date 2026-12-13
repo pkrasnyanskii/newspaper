@@ -1,11 +1,11 @@
-package ru.nsu.newspaper.ui;
+package ru.nsu.newspaper.client.ui;
 
 import javafx.concurrent.Task;
 import javafx.scene.control.Label;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.VBox;
-import ru.nsu.newspaper.export.PdfExporter;
+import ru.nsu.newspaper.client.export.PdfExporter;
 import ru.nsu.newspaper.model.Issue;
 
 import javax.imageio.ImageIO;
